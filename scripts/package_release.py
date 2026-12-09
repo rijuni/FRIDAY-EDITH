@@ -30,8 +30,18 @@ FORBIDDEN_DIRS = {
     ".tmp",
     "tmp",
     "backups",
+    "output",
     ".system_generated"
 }
+
+EDITH_FORBIDDEN_PATHS = (
+    "services/edith-engine/",
+    "runner-host/",
+    "apps/web/src/features/edith/",
+    "apps/web/src/components/boot/edithboot.jsx",
+    "services/api/src/routes/v1/edith.routes.js",
+    "services/api/src/modules/integrations/adapters/github.adapter.js",
+)
 
 def is_forbidden_file(filename, rel_path):
     # Safe exception: .env.example
@@ -59,6 +69,10 @@ def is_forbidden_file(filename, rel_path):
         normalized = rel_path.replace("\\", "/")
         if "services/api/prisma/migrations/" not in normalized:
             return True
+
+    # Exclude historical dual-product root documents & scratch PNGs
+    if os.path.basename(rel_path) in {"PHASE_1_COMPLETION_REPORT.md", "test.png"}:
+        return True
 
     return False
 
@@ -100,7 +114,7 @@ def package_release(output_file=None):
     repo_root = os.path.dirname(script_dir)
 
     if not output_file:
-        output_file = os.path.join(repo_root, "Friday-Edith-release.zip")
+        output_file = os.path.join(repo_root, "Friday-V1-release.zip")
 
     output_file = os.path.abspath(output_file)
     output_dir = os.path.dirname(output_file)
@@ -110,7 +124,7 @@ def package_release(output_file=None):
     staging_file = None
 
     print("================================================================================")
-    print("  F.R.I.D.A.Y. + E.D.I.T.H. Fail-Closed Release Packaging & Audit Engine")
+    print("  F.R.I.D.A.Y. V1 Fail-Closed Release Packaging & Audit Engine")
     print("================================================================================")
     print(f"Source Repository : {repo_root}")
     print(f"Target Archive    : {output_file}")
@@ -203,6 +217,12 @@ def package_release(output_file=None):
             for part in parts[:-1]:
                 if part in FORBIDDEN_DIRS:
                     archive_violations.append(f"Forbidden directory entry: {name}")
+
+            # Check for E.D.I.T.H.-specific artifacts (strictly barred from V1 release)
+            lower_name = name.lower()
+            for edith_prefix in EDITH_FORBIDDEN_PATHS:
+                if lower_name.startswith(edith_prefix) or lower_name == edith_prefix.rstrip("/"):
+                    archive_violations.append(f"Forbidden E.D.I.T.H. artifact in V1 archive: {name}")
 
             # Check for environment secrets
             if basename.lower().startswith(".env") and basename.lower() != ".env.example":

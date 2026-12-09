@@ -1,6 +1,6 @@
 /**
  * @friday-edith/event-schemas
- * Canonical streaming and real-time event definitions (SSE & Agent Workflow Steps).
+ * Canonical streaming and real-time event definitions (SSE).
  */
 
 export const SSEEventTypes = {
@@ -13,20 +13,4 @@ export const SSEEventTypes = {
   APPROVAL_REQUEST: 'approval_request',
   ERROR: 'error',
   DONE: 'done'
-};
-
-export const AgentStepPhases = {
-  THINKING: 'thinking',
-  TOOL_CALL: 'tool_call',
-  TOOL_RESULT: 'tool_result',
-  PATCH_PROPOSAL: 'patch_proposal',
-  COMPLETE: 'complete'
-};
-
-export const RunnerEventTypes = {
-  STDOUT: 'stdout',
-  STDERR: 'stderr',
-  EXIT: 'exit',
-  DIFF_READY: 'diff_ready',
-  STATUS: 'status'
 };

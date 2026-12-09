@@ -11,9 +11,6 @@ import net from 'net';
 
 // Allowed default domains for integrations and external AI providers
 export const ALLOWED_EXTERNAL_DOMAINS = Object.freeze([
-  // GitHub API
-  'api.github.com',
-  'github.com',
   // Google Workspace & OAuth
   'gmail.googleapis.com',
   'www.googleapis.com',

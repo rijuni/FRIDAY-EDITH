@@ -1,5 +1,5 @@
 // ==============================================================================
-// F.R.I.D.A.Y. + E.D.I.T.H. Canonical Database Schema (MySQL 8.0 / 8.4)
+// F.R.I.D.A.Y. V1 Canonical Database Schema (MySQL 8.0 / 8.4)
 // Sole authoritative schema for development, staging, and production environments.
 // Uses @db.Text and @db.LongText to support large text payloads and JSON structures.
 // Verified by: npm run db:validate:mysql --workspace=@friday-edith/api
@@ -30,8 +30,6 @@ model User {
   conversations  Conversation[]
   memories       MemoryItem[]
   knowledgeBases KnowledgeBase[]
-  projects       WorkspaceProject[]
-  agentTasks     AgentTask[]
   integrations   IntegrationConnection[]
   integrationStates IntegrationState[]
   toolInvocations ToolInvocation[]
@@ -88,7 +86,6 @@ model Conversation {
   id              String   @id @default(cuid())
   title           String   @default("New Conversation")
   userId          String
-  projectId       String?
   isPinned        Boolean  @default(false)
   isArchived      Boolean  @default(false)
   modelPreference String?
@@ -96,13 +93,11 @@ model Conversation {
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
 
-  user        User              @relation(fields: [userId], references: [id], onDelete: Cascade)
-  project     WorkspaceProject? @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  user        User         @relation(fields: [userId], references: [id], onDelete: Cascade)
   messages    Message[]
   attachments Attachment[]
 
   @@index([userId])
-  @@index([projectId])
   @@index([updatedAt])
 }
 
@@ -180,74 +175,6 @@ model DocumentChunk {
   knowledgeBase KnowledgeBase @relation(fields: [knowledgeBaseId], references: [id], onDelete: Cascade)
 
   @@index([knowledgeBaseId])
-}
-
-model WorkspaceProject {
-  id            String   @id @default(cuid())
-  userId        String
-  name          String
-  repoUrl       String?  @db.Text
-  localPath     String   @db.Text
-  defaultBranch String   @default("main")
-  settings      String?  @db.LongText
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
-
-  user          User           @relation(fields: [userId], references: [id], onDelete: Cascade)
-  conversations Conversation[]
-  agentTasks    AgentTask[]
-
-  @@index([userId])
-}
-
-model AgentTask {
-  id            String   @id @default(cuid())
-  projectId     String
-  userId        String
-  prompt        String   @db.LongText
-  status        String   @default("QUEUED")
-  plan          String?  @db.LongText
-  resultSummary String?  @db.LongText
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
-
-  project     WorkspaceProject  @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  user        User              @relation(fields: [userId], references: [id], onDelete: Cascade)
-  checkpoints Checkpoint[]
-  approvals   CommandApproval[]
-
-  @@index([projectId])
-  @@index([userId])
-  @@index([status])
-}
-
-model Checkpoint {
-  id           String   @id @default(cuid())
-  taskId       String
-  snapshotHash String
-  description  String   @db.Text
-  filesChanged String?  @db.LongText
-  createdAt    DateTime @default(now())
-
-  task AgentTask @relation(fields: [taskId], references: [id], onDelete: Cascade)
-
-  @@index([taskId])
-}
-
-model CommandApproval {
-  id               String    @id @default(cuid())
-  taskId           String
-  command          String    @db.Text
-  riskTier         String
-  status           String    @default("PENDING")
-  approvedByUserId String?
-  createdAt        DateTime  @default(now())
-  resolvedAt       DateTime?
-
-  task AgentTask @relation(fields: [taskId], references: [id], onDelete: Cascade)
-
-  @@index([taskId])
-  @@index([status])
 }
 
 model IntegrationConnection {

@@ -1,15 +1,11 @@
 import React, { lazy, Suspense, useState, useEffect } from 'react';
 import { Routes, Route, Navigate, useLocation, useSearchParams } from 'react-router-dom';
 import { FridayBoot } from './components/boot/FridayBoot';
-import { EdithBoot } from './components/boot/EdithBoot';
 import { Login } from './features/auth/pages/Login';
 import { useAuthStore } from './stores/authStore';
 
 const FridayDashboard = lazy(() =>
   import('./features/friday/pages/FridayDashboard').then((module) => ({ default: module.FridayDashboard }))
-);
-const EdithWorkspace = lazy(() =>
-  import('./features/edith/pages/EdithWorkspace').then((module) => ({ default: module.EdithWorkspace }))
 );
 
 function RouteLoadingScreen() {
@@ -31,7 +27,7 @@ function SessionBootstrapScreen() {
   );
 }
 
-function ProtectedRoute({ children, isEdith = false, bootCompleted, setBootCompleted }) {
+function ProtectedRoute({ children, bootCompleted, setBootCompleted }) {
   const { isAuthenticated, isCheckingSession } = useAuthStore();
   const [searchParams] = useSearchParams();
   const location = useLocation();
@@ -48,11 +44,7 @@ function ProtectedRoute({ children, isEdith = false, bootCompleted, setBootCompl
   const shouldShowBoot = !bootCompleted && !skipBootParam;
 
   if (shouldShowBoot) {
-    return isEdith ? (
-      <EdithBoot onComplete={() => setBootCompleted(true)} />
-    ) : (
-      <FridayBoot onComplete={() => setBootCompleted(true)} />
-    );
+    return <FridayBoot onComplete={() => setBootCompleted(true)} />;
   }
 
   return children;
@@ -60,7 +52,6 @@ function ProtectedRoute({ children, isEdith = false, bootCompleted, setBootCompl
 
 export default function App() {
   const [fridayBootCompleted, setFridayBootCompleted] = useState(false);
-  const [edithBootCompleted, setEdithBootCompleted] = useState(false);
   const { isAuthenticated, isCheckingSession, bootstrapSession } = useAuthStore();
   const location = useLocation();
 
@@ -96,7 +87,6 @@ export default function App() {
             <Login
               onLoginSuccess={() => {
                 setFridayBootCompleted(false);
-                setEdithBootCompleted(false);
               }}
             />
           )
@@ -108,28 +98,11 @@ export default function App() {
         path="/friday"
         element={
           <ProtectedRoute
-            isEdith={false}
             bootCompleted={fridayBootCompleted}
             setBootCompleted={setFridayBootCompleted}
           >
             <Suspense fallback={<RouteLoadingScreen />}>
               <FridayDashboard />
-            </Suspense>
-          </ProtectedRoute>
-        }
-      />
-
-      {/* E.D.I.T.H. Developer IDE Workspace: Shows Tactical Stark HUD Boot Animation */}
-      <Route
-        path="/edith"
-        element={
-          <ProtectedRoute
-            isEdith={true}
-            bootCompleted={edithBootCompleted}
-            setBootCompleted={setEdithBootCompleted}
-          >
-            <Suspense fallback={<RouteLoadingScreen />}>
-              <EdithWorkspace />
             </Suspense>
           </ProtectedRoute>
         }

@@ -73,7 +73,6 @@ describe('Workstream 6.5: Production Hardening, Security Safeguards & Verificati
     });
 
     it('allows public domain names and verifies known external providers', () => {
-      assert.strictEqual(isPrivateOrBlockedHost('api.github.com'), false);
       assert.strictEqual(isPrivateOrBlockedHost('gmail.googleapis.com'), false);
       assert.strictEqual(isPrivateOrBlockedHost('www.googleapis.com'), false);
       assert.strictEqual(isPrivateOrBlockedHost('api.openai.com'), false);
@@ -110,15 +109,15 @@ describe('Workstream 6.5: Production Hardening, Security Safeguards & Verificati
     });
 
     it('assertSafeOutboundUrl enforces strict domain allowlists', () => {
-      // Allowed GitHub call
+      // Allowed Google Workspace call
       assert.doesNotThrow(() => {
-        assertSafeOutboundUrl('https://api.github.com/repos/test/repo', ['api.github.com']);
+        assertSafeOutboundUrl('https://gmail.googleapis.com/gmail/v1/users/me/messages', ['gmail.googleapis.com']);
       });
 
       // Disallowed external domain call
       assert.throws(
         () => {
-          assertSafeOutboundUrl('https://untrusted-third-party.io/api', ['api.github.com']);
+          assertSafeOutboundUrl('https://untrusted-third-party.io/api', ['gmail.googleapis.com']);
         },
         (err) => err.statusCode === 403 && err.errorCode === 'SSRF_BLOCKED'
       );
@@ -235,15 +234,15 @@ describe('Workstream 6.5: Production Hardening, Security Safeguards & Verificati
   describe('[P6-SEC-04] Token Purge & Audit Immutability on Account Teardown', () => {
     it('securely encrypts, retrieves, and purges integration credentials upon deletion', async () => {
       // 1. Create an integration connection with encrypted token
-      const rawToken = 'ghp_secret_access_token_for_hardening_test_12345';
+      const rawToken = 'ya29.a0AfB_secret_google_access_token_12345';
       const encryptedAccessToken = encryptSecret(rawToken);
 
       const conn = await prisma.integrationConnection.create({
         data: {
           userId: testUserId,
-          provider: 'github',
+          provider: 'google',
           encryptedAccessToken,
-          scopes: JSON.stringify(['repo', 'read:user']),
+          scopes: JSON.stringify(['gmail:read', 'calendar:read']),
           status: 'ACTIVE'
         }
       });
@@ -260,7 +259,7 @@ describe('Workstream 6.5: Production Hardening, Security Safeguards & Verificati
           resourceType: 'INTEGRATION_CONNECTION',
           resourceId: conn.id,
           status: 'SUCCESS',
-          details: JSON.stringify({ provider: 'github', scopes: ['repo'] })
+          details: JSON.stringify({ provider: 'google', scopes: ['gmail:read'] })
         }
       });
 
@@ -279,24 +278,10 @@ describe('Workstream 6.5: Production Hardening, Security Safeguards & Verificati
     });
   });
 
-  describe('[P6-SEC-05] Runner Service Fail-Closed Execution Policy', () => {
-    it('asserts that runner-service has host process execution permanently disabled', () => {
-      const runnerServerPath = path.join(ROOT_DIR, 'runner-host/runner-service/server.js');
-      const content = fs.readFileSync(runnerServerPath, 'utf8');
-
-      // Check the exact constant
-      assert.match(
-        content,
-        /const\s+EXECUTION_ISOLATION_AVAILABLE\s*=\s*false;/,
-        'EXECUTION_ISOLATION_AVAILABLE must be hardcoded to false'
-      );
-
-      // Check comments explaining the Hyper-V requirement
-      assert.match(
-        content,
-        /Hyper-V/i,
-        'Runner server must explain Hyper-V boundary requirement before execution can be enabled'
-      );
+  describe('[P6-SEC-05] Host Execution Removal Boundary (V1 Scope)', () => {
+    it('confirms runner-host directory and host execution surface are completely removed', () => {
+      assert.strictEqual(fs.existsSync(path.join(ROOT_DIR, 'runner-host')), false);
+      assert.strictEqual(fs.existsSync(path.join(ROOT_DIR, 'services/edith-engine')), false);
     });
   });
 });

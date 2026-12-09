@@ -16,31 +16,27 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BACKUP_DIR = path.resolve(__dirname, '../../backups/db');
 const RETENTION_DAYS = 14;
 
-// Models in foreign-key dependency order (top-level models first)
+// Models in foreign-key dependency order (top-level models first, 14 canonical V1 models)
 const MODELS = [
   'user',
   'session',
-  'workspaceProject',
-  'workspaceFile',
   'conversation',
   'message',
   'attachment',
   'memoryItem',
   'knowledgeBase',
-  'knowledgeDocument',
+  'documentChunk',
   'providerKey',
   'integrationConnection',
   'integrationState',
   'toolInvocation',
   'toolApproval',
-  'commandAudit',
-  'auditLog',
-  'feedback'
+  'auditLog'
 ];
 
 async function runBackup() {
   console.log('================================================================');
-  console.log('  F.R.I.D.A.Y. + E.D.I.T.H. Database Backup Engine');
+  console.log('  F.R.I.D.A.Y. V1 Database Backup Engine');
   console.log('================================================================');
 
   if (!fs.existsSync(BACKUP_DIR)) {

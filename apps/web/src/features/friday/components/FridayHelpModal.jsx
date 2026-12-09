@@ -11,9 +11,7 @@ import {
   CheckCircle2,
   Loader2,
   Paperclip,
-  Terminal,
-  Mic,
-  FolderOpen
+  Mic
 } from 'lucide-react';
 import { apiFetch, safeParseJson } from '../../../lib/apiClient.js';
 import { useAuthStore } from '../../../stores/authStore.js';
@@ -22,12 +20,10 @@ import { useFridayStore } from '../../../stores/fridayStore.js';
 const SUBSYSTEM_LABELS = {
   api: 'Node Persistence API',
   database: 'Prisma Database',
-  fridayAi: 'F.R.I.D.A.Y. AI (:8001)',
-  edithEngine: 'E.D.I.T.H. Engine (:8002)',
-  runnerHost: 'Runner Host (:8003)'
+  fridayAi: 'F.R.I.D.A.Y. AI (:8001)'
 };
 
-export function FridayHelpModal({ isOpen, onClose, onOpenEdith }) {
+export function FridayHelpModal({ isOpen, onClose }) {
   const { user } = useAuthStore();
   const { selectedModel } = useFridayStore();
 
@@ -79,7 +75,7 @@ export function FridayHelpModal({ isOpen, onClose, onOpenEdith }) {
 
   const handleCopyDiagnostics = async () => {
     const summary = {
-      platform: 'F.R.I.D.A.Y. + E.D.I.T.H.',
+      platform: 'F.R.I.D.A.Y.',
       version: diagnostics?.version || '2.1.0',
       timestamp: diagnostics?.timestamp || new Date().toISOString(),
       userRole: user?.role || 'USER',
@@ -238,46 +234,12 @@ export function FridayHelpModal({ isOpen, onClose, onOpenEdith }) {
             </div>
 
             <div className="p-3.5 rounded-2xl frosted-glass-card space-y-1.5">
-              <div className="flex items-center gap-2 text-cyan-200 font-semibold">
-                <FolderOpen className="w-3.5 h-3.5 text-cyan-400" />
-                <span>Project Context</span>
-              </div>
-              <p className="text-[11px] text-slate-400 leading-relaxed">
-                Choose an Edith project above the message box to associate the conversation with that workspace. Friday receives the project name and default branch as context; it does not read your workspace files.
-              </p>
-            </div>
-
-            <div className="p-3.5 rounded-2xl frosted-glass-card space-y-1.5">
               <div className="flex items-center gap-2 text-purple-200 font-semibold">
                 <Paperclip className="w-3.5 h-3.5 text-purple-400" />
                 <span>File Attachments</span>
               </div>
               <p className="text-[11px] text-slate-400 leading-relaxed">
                 Click the paperclip icon to attach text, PDF, DOCX, or XLSX files (up to 1 GB each). F.R.I.D.A.Y. scans and parses each file, then includes bounded extracted text in the conversation turn.
-              </p>
-            </div>
-
-            <div className="p-3.5 rounded-2xl frosted-glass-card space-y-1.5">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2 text-cyan-200 font-semibold">
-                  <Terminal className="w-3.5 h-3.5 text-cyan-400" />
-                  <span>Workspace Coding</span>
-                </div>
-                {onOpenEdith && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onClose();
-                      onOpenEdith();
-                    }}
-                    className="text-[11px] text-cyan-300 hover:text-cyan-200 underline cursor-pointer"
-                  >
-                    Open E.D.I.T.H.
-                  </button>
-                )}
-              </div>
-              <p className="text-[11px] text-slate-400 leading-relaxed">
-                For multi-file repository scanning, unified diff patching, and isolated terminal execution, switch to <strong>E.D.I.T.H. // IDE</strong> in the top-right bar.
               </p>
             </div>
           </div>

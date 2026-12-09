@@ -1,0 +1,58 @@
+{
+  "exportedAt": "2026-12-08T10:02:40.514Z",
+  "reason": "Friday V1 Only - Edith Retirement Recovery Snapshot",
+  "workspaceProjects": [
+    {
+      "id": "cmwexi5ma000612fn5ivri48s",
+      "userId": "cmwexi5lk000112fn5jrxp240",
+      "name": "Friday-Edith Core Platform",
+      "repoUrl": "https://github.com/rijuni/FRIDAY-EDITH.git",
+      "localPath": "M:\\Friday-Edith",
+      "defaultBranch": "main",
+      "settings": "{\"isolatedRunner\":true,\"autoApproveReadOnly\":true}",
+      "createdAt": "2026-11-13T12:04:05.747Z",
+      "updatedAt": "2026-11-13T12:04:05.747Z"
+    },
+    {
+      "id": "cmwkblgy2000a21ditzfclo7s",
+      "userId": "cmwkbl404000421discv10qfm",
+      "name": "Default workspace",
+      "repoUrl": null,
+      "localPath": "M:\\Friday-Edith\\runner-host\\workspace\\users\\e005150b1f7910d92af2cddab5c9abd3",
+      "defaultBranch": "main",
+      "settings": null,
+      "createdAt": "2026-11-17T06:37:25.898Z",
+      "updatedAt": "2026-11-17T06:37:25.898Z"
+    },
+    {
+      "id": "cmwkg5ose001jr97q8vsq5okv",
+      "userId": "cmwkg44970017r97qnvk4aj4l",
+      "name": "Default workspace",
+      "repoUrl": null,
+      "localPath": "M:\\Friday-Edith\\runner-host\\workspace\\users\\6cbfea442aed011a176a990abfd65038",
+      "defaultBranch": "main",
+      "settings": null,
+      "createdAt": "2026-11-17T08:45:07.646Z",
+      "updatedAt": "2026-11-17T08:45:07.646Z"
+    }
+  ],
+  "agentTasks": [],
+  "checkpoints": [],
+  "commandApprovals": [],
+  "retiredGithubConnections": [
+    {
+      "id": "cmwt53is2000cu29wez94q8w2",
+      "userId": "cmwt53iov0006u29wjyrwxghd",
+      "provider": "github",
+      "externalAccountId": "gh_reg_1795430726043",
+      "displayName": "RegDevUser",
+      "encryptedAccessToken": "v1:13956904897dd21df147a6b0da8e8a4f:660fd25b19d51dc3cff528d4:6aee2bf6ad364541d79d343b97d5e675:d421cfccc48a8a4db233399ae8ac1fa6f66ab9ef",
+      "encryptedRefreshToken": null,
+      "scopes": "repo:read repo:write",
+      "status": "ACTIVE",
+      "expiresAt": null,
+      "createdAt": "2026-11-23T10:45:26.354Z",
+      "updatedAt": "2026-11-23T10:45:26.354Z"
+    }
+  ]
+}

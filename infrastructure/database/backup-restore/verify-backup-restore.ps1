@@ -167,13 +167,13 @@ default-character-set=utf8mb4
     throw "Restore failed on disposable database $TestDatabaseName"
   }
 
-  # Step 4: Validate all 15 expected tables and perform 1:1 row count parity comparison
+  # Step 4: Validate all 15 expected tables (14 F.R.I.D.A.Y. V1 models + _prisma_migrations) and perform 1:1 row count parity comparison
   Write-Host "`n[Step 4/5] Auditing schema tables and performing 1:1 row count parity comparison..."
   $expectedTables = @(
     "User", "Session", "AuditLog", "ProviderKey",
     "Conversation", "Message", "Attachment", "MemoryItem",
-    "KnowledgeBase", "DocumentChunk", "WorkspaceProject",
-    "AgentTask", "Checkpoint", "CommandApproval", "_prisma_migrations"
+    "KnowledgeBase", "DocumentChunk", "IntegrationConnection",
+    "IntegrationState", "ToolInvocation", "ToolApproval", "_prisma_migrations"
   )
 
   $tablesOutput = Invoke-MySqlScalar "SHOW TABLES FROM $TestDatabaseName;"
@@ -215,14 +215,14 @@ default-character-set=utf8mb4
   # Step 4b: Verify representative records in restored database
   Write-Host "`n  Representative Records Verification:"
   $adminUser = Invoke-MySqlScalar "SELECT id FROM ${TestDatabaseName}.User WHERE role='ADMIN' LIMIT 1;"
-  $devProject = Invoke-MySqlScalar "SELECT name FROM ${TestDatabaseName}.WorkspaceProject LIMIT 1;"
+  $fridayConv = Invoke-MySqlScalar "SELECT id FROM ${TestDatabaseName}.Conversation LIMIT 1;"
   $migrationRecord = Invoke-MySqlScalar "SELECT migration_name FROM ${TestDatabaseName}._prisma_migrations LIMIT 1;"
 
-  Write-Host "    - Admin User Present      : $(if ($adminUser) { 'Verified' } else { 'Missing' })"
-  Write-Host "    - Workspace Project Present : $(if ($devProject) { 'Verified' } else { 'Missing' })"
-  Write-Host "    - Migration Record Present  : $(if ($migrationRecord) { 'Verified' } else { 'Missing' })"
+  Write-Host "    - Admin User Present          : $(if ($adminUser) { 'Verified' } else { 'Missing' })"
+  Write-Host "    - Conversation Record Present : $(if ($fridayConv) { 'Verified' } else { 'Missing' })"
+  Write-Host "    - Migration Record Present    : $(if ($migrationRecord) { 'Verified' } else { 'Missing' })"
 
-  if (-not $adminUser -or -not $devProject -or -not $migrationRecord) {
+  if (-not $adminUser -or -not $fridayConv -or -not $migrationRecord) {
     throw "Representative record audit failed: one or more key records were not restored."
   }
 

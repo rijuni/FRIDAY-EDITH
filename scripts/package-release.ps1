@@ -28,7 +28,7 @@ if ($LASTEXITCODE -ne 0) {
 $archivePath = if ($OutputFile) {
   [System.IO.Path]::GetFullPath($OutputFile)
 } else {
-  Join-Path (Split-Path $PSScriptRoot -Parent) "Friday-Edith-release.zip"
+  Join-Path (Split-Path $PSScriptRoot -Parent) "Friday-V1-release.zip"
 }
 
 python $verifierPath $archivePath

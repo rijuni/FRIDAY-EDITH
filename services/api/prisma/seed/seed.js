@@ -97,27 +97,6 @@ async function main() {
     console.log(`✅ Created welcome F.R.I.D.A.Y. conversation: ${fridayConv.id}`);
   }
 
-  const existingWorkspace = await prisma.workspaceProject.findFirst({
-    where: { userId: dev.id, name: 'Friday-Edith Core Platform' }
-  });
-  if (!existingWorkspace) {
-    const workspacePath = process.env.SEED_WORKSPACE_PATH || MONOREPO_ROOT;
-    const edithWorkspace = await prisma.workspaceProject.create({
-      data: {
-        userId: dev.id,
-        name: 'Friday-Edith Core Platform',
-        repoUrl: 'https://github.com/rijuni/FRIDAY-EDITH.git',
-        localPath: workspacePath,
-        defaultBranch: 'main',
-        settings: JSON.stringify({
-          isolatedRunner: true,
-          autoApproveReadOnly: true
-        })
-      }
-    });
-    console.log(`✅ Created initial E.D.I.T.H. workspace: ${edithWorkspace.id} (${workspacePath})`);
-  }
-
   console.log('🌱 Seed completed cleanly.');
 }
 

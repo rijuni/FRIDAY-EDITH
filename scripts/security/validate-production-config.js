@@ -33,7 +33,7 @@ export function validateProductionConfig(options = {}) {
   }
 
   console.log('================================================================');
-  console.log(`  F.R.I.D.A.Y. + E.D.I.T.H. Production Security Auditor`);
+  console.log(`  F.R.I.D.A.Y. V1 Production Security Auditor`);
   console.log(`  Mode: ${isProd ? 'PRODUCTION' : 'DEVELOPMENT / AUDIT'}`);
   console.log('================================================================');
 
@@ -84,21 +84,18 @@ export function validateProductionConfig(options = {}) {
     );
   }
 
-  // 2. Fail-Closed Runner Execution Attestation
-  console.log('\n[2/4] Auditing Runner Service Fail-Closed Boundary...');
-  const runnerServerPath = path.join(ROOT_DIR, 'runner-host/runner-service/server.js');
-  let runnerPass = false;
-  let runnerMsg = 'Runner server.js not found';
-
-  if (fs.existsSync(runnerServerPath)) {
-    const runnerContent = fs.readFileSync(runnerServerPath, 'utf8');
-    const hasFailClosed = /const\s+EXECUTION_ISOLATION_AVAILABLE\s*=\s*false;/.test(runnerContent);
-    runnerPass = hasFailClosed;
-    runnerMsg = hasFailClosed
-      ? 'Runner service is FAIL-CLOSED (EXECUTION_ISOLATION_AVAILABLE = false)'
-      : 'CRITICAL: Runner service does not have fail-closed execution safety flag enabled';
-  }
-  check('RUNNER_FAIL_CLOSED_GATE', runnerPass, runnerMsg);
+  // 2. Host Code Execution Surface Removal Check (V1 Scope)
+  console.log('\n[2/4] Auditing Host Execution Removal Boundary...');
+  const hasRunnerHost = fs.existsSync(path.join(ROOT_DIR, 'runner-host'));
+  const hasEdithEngine = fs.existsSync(path.join(ROOT_DIR, 'services/edith-engine'));
+  const v1SurfacePass = !hasRunnerHost && !hasEdithEngine;
+  check(
+    'V1_EXECUTION_SURFACE_REMOVED',
+    v1SurfacePass,
+    v1SurfacePass
+      ? 'E.D.I.T.H. engine and runner-host execution surfaces are cleanly removed for V1'
+      : `CRITICAL: Unexpected execution artifacts found (runner-host=${hasRunnerHost}, edith-engine=${hasEdithEngine})`
+  );
 
   // 3. ClamAV Anti-Malware Streaming Limits
   console.log('\n[3/4] Auditing Antivirus Streaming Upload Configuration...');

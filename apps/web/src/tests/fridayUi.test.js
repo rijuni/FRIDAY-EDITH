@@ -279,20 +279,4 @@ describe('Frontend F.R.I.D.A.Y. Modals, Voice Controls & Ingestion Boundaries', 
     assert.equal(canceled, true);
     assert.equal(spokenText, '');
   });
-
-  it('Chat State: Project association and conversation switching in useFridayStore', async () => {
-    const store = useFridayStore.getState();
-
-    // Set active project
-    store.setActiveProjectId('proj_alpha_99');
-    assert.equal(useFridayStore.getState().activeProjectId, 'proj_alpha_99');
-
-    // Switch project
-    store.setActiveProjectId('proj_beta_100');
-    assert.equal(useFridayStore.getState().activeProjectId, 'proj_beta_100');
-
-    // Clear project filter
-    store.setActiveProjectId(null);
-    assert.equal(useFridayStore.getState().activeProjectId, null);
-  });
 });

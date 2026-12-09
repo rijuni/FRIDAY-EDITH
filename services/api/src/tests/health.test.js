@@ -16,7 +16,7 @@ test('GET /v1/health and /v1/health/readiness verify API + database readiness', 
 
     const data = await res.json();
     assert.equal(data.status, 'healthy');
-    assert.equal(data.platform, 'F.R.I.D.A.Y. + E.D.I.T.H.');
+    assert.equal(data.platform, 'F.R.I.D.A.Y.');
     assert.equal(data.version, '2.1.0');
 
     const readyRes = await fetch(`http://127.0.0.1:${port}/v1/health/readiness`);

@@ -1,6 +1,6 @@
 /**
  * @friday-edith/design-tokens
- * Design tokens for F.R.I.D.A.Y. (Nebula UI) and E.D.I.T.H. (Developer IDE).
+ * Design tokens for F.R.I.D.A.Y. (Nebula UI).
  */
 
 export const Tokens = {
@@ -14,18 +14,6 @@ export const Tokens = {
       violet: '#8b5cf6',
       magenta: '#ec4899',
       starlight: '#f8fafc'
-    }
-  },
-  edith: {
-    theme: 'ide-slate',
-    background: '#0d1117',
-    surface: '#161b22',
-    border: '#30363d',
-    colors: {
-      accent: '#58a6ff',
-      success: '#2ea043',
-      warning: '#d29922',
-      danger: '#f85149'
     }
   }
 };

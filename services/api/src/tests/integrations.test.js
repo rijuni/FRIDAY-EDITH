@@ -44,9 +44,9 @@ test('Acceptance 6-04: OAuth state and PKCE validation with one-use replay preve
     // 1. Create authorization URL
     const authData = await integrationService.createAuthorizationUrl({
       userId: user.id,
-      provider: 'github',
+      provider: 'google',
       redirectUri,
-      scopes: ['repo:read']
+      scopes: ['gmail:read']
     });
 
     assert.ok(authData.authorizationUrl.includes('code_challenge='));
@@ -58,12 +58,12 @@ test('Acceptance 6-04: OAuth state and PKCE validation with one-use replay preve
       assert.equal(code, 'mock_auth_code_123');
       assert.equal(codeVerifier, authData.codeVerifier);
       return {
-        accessToken: 'ghp_live_test_access_token_1234567890',
-        refreshToken: 'ghr_live_test_refresh_token_9876543210',
+        accessToken: 'ya29_live_test_access_token_1234567890',
+        refreshToken: '1//0g_live_test_refresh_token_9876543210',
         expiresIn: 3600,
-        scopes: ['repo:read'],
-        externalAccountId: 'gh_user_99',
-        displayName: 'Octocat'
+        scopes: ['gmail:read'],
+        externalAccountId: 'google_user_99',
+        displayName: 'Friday Workspace User'
       };
     };
 
@@ -76,8 +76,8 @@ test('Acceptance 6-04: OAuth state and PKCE validation with one-use replay preve
       exchangeTokenFn: mockExchange
     });
 
-    assert.equal(connection.provider, 'github');
-    assert.equal(connection.displayName, 'Octocat');
+    assert.equal(connection.provider, 'google');
+    assert.equal(connection.displayName, 'Friday Workspace User');
     assert.ok(connection.maskedAccessToken.includes('...'));
     assert.ok(!connection.maskedAccessToken.includes('1234567890'), 'Plaintext token must never be visible');
 
@@ -118,9 +118,9 @@ test('Acceptance 6-04: OAuth state and PKCE validation with one-use replay preve
     // 5. Code verifier mismatch MUST fail closed
     const authData2 = await integrationService.createAuthorizationUrl({
       userId: user.id,
-      provider: 'github',
+      provider: 'google',
       redirectUri,
-      scopes: ['repo:read']
+      scopes: ['gmail:read']
     });
 
     await assert.rejects(
@@ -159,9 +159,9 @@ test('Acceptance 6-05 & 6-06: Scope minimization and strict user isolation', asy
     const redirectUri = 'https://app.friday-edith.internal/cb';
     const auth = await integrationService.createAuthorizationUrl({
       userId: user1.id,
-      provider: 'github',
+      provider: 'google',
       redirectUri,
-      scopes: ['repo:read']
+      scopes: ['gmail:read']
     });
 
     const conn1 = await integrationService.handleOAuthCallback({
@@ -172,7 +172,7 @@ test('Acceptance 6-05 & 6-06: Scope minimization and strict user isolation', asy
       exchangeTokenFn: async () => ({
         accessToken: 'tok_user1_read_only_access',
         refreshToken: 'ref_user1',
-        scopes: ['repo:read']
+        scopes: ['gmail:read']
       })
     });
 
@@ -330,7 +330,7 @@ test('Acceptance 6-08, 6-09, 6-10, 6-11: Disconnect, sanitization, approvals, an
     // 3. Acceptance 6-10: Write action approval gate and action digest
     const writeAuth = await integrationService.createAuthorizationUrl({
       userId: user.id,
-      provider: 'github',
+      provider: 'google',
       redirectUri: 'https://app.friday-edith.internal/cb',
       scopes: ['write']
     });
@@ -346,7 +346,7 @@ test('Acceptance 6-08, 6-09, 6-10, 6-11: Disconnect, sanitization, approvals, an
     const initialWriteReq = await invokeTool({
       user,
       toolId: 'sample_write',
-      params: { target: 'github.com/org/repo', content: 'new release PR' },
+      params: { target: 'calendar/primary/events', content: 'Team sync meeting' },
       connectionId: writeConn.id,
       idempotencyKey: writeKey
     });
@@ -368,7 +368,7 @@ test('Acceptance 6-08, 6-09, 6-10, 6-11: Disconnect, sanitization, approvals, an
     const writeCompleted = await invokeTool({
       user,
       toolId: 'sample_write',
-      params: { target: 'github.com/org/repo', content: 'new release PR' },
+      params: { target: 'calendar/primary/events', content: 'Team sync meeting' },
       connectionId: writeConn.id,
       idempotencyKey: approvedWriteKey,
       approvalId: initialWriteReq.approvalId
@@ -397,7 +397,7 @@ test('Acceptance 6-08, 6-09, 6-10, 6-11: Disconnect, sanitization, approvals, an
     // 4. Acceptance 6-08: Disconnect integration permanently removes tokens
     const auth = await integrationService.createAuthorizationUrl({
       userId: user.id,
-      provider: 'github',
+      provider: 'google',
       redirectUri: 'https://app.friday-edith.internal/cb'
     });
     const conn = await integrationService.handleOAuthCallback({
@@ -405,7 +405,7 @@ test('Acceptance 6-08, 6-09, 6-10, 6-11: Disconnect, sanitization, approvals, an
       code: 'code_disconnect',
       redirectUri: 'https://app.friday-edith.internal/cb',
       codeVerifier: auth.codeVerifier,
-      exchangeTokenFn: async () => ({ accessToken: 'secret_token_123', scopes: ['repo:read'] })
+      exchangeTokenFn: async () => ({ accessToken: 'secret_token_123', scopes: ['gmail:read'] })
     });
 
     const disconnectRes = await integrationService.disconnectConnection({
@@ -477,9 +477,9 @@ test('Acceptance 6-12: REST API endpoints for Integrations and Tools (/v1/integr
       method: 'POST',
       headers: authHeaders,
       body: JSON.stringify({
-        provider: 'github',
+        provider: 'google',
         redirectUri: 'https://app.friday-edith.internal/v1/integrations/callback',
-        scopes: ['repo:read']
+        scopes: ['gmail:read']
       })
     });
     assert.equal(connectRes.status, 200);
@@ -501,7 +501,7 @@ test('Acceptance 6-12: REST API endpoints for Integrations and Tools (/v1/integr
     });
     assert.equal(callbackRes.status, 201);
     const callbackBody = await callbackRes.json();
-    assert.equal(callbackBody.data.connection.provider, 'github');
+    assert.equal(callbackBody.data.connection.provider, 'google');
     assert.ok(callbackBody.data.connection.maskedAccessToken);
 
     // 5. GET /v1/integrations (List connections)
@@ -512,7 +512,7 @@ test('Acceptance 6-12: REST API endpoints for Integrations and Tools (/v1/integr
     assert.equal(listRes.status, 200);
     const listBody = await listRes.json();
     assert.equal(listBody.data.connections.length, 1);
-    assert.equal(listBody.data.connections[0].provider, 'github');
+    assert.equal(listBody.data.connections[0].provider, 'google');
 
     // 6. POST /v1/integrations/tools/invoke (calculator execution)
     const invokeRes = await fetch(`${baseUrl}/integrations/tools/invoke`, {

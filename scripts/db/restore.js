@@ -14,26 +14,22 @@ import { prisma } from '../../services/api/src/repositories/prisma.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-// Insertion order (parents first)
+// Insertion order (parents first, 14 canonical V1 models)
 const RESTORE_ORDER = [
   'user',
   'session',
-  'workspaceProject',
-  'workspaceFile',
   'conversation',
   'message',
   'attachment',
   'memoryItem',
   'knowledgeBase',
-  'knowledgeDocument',
+  'documentChunk',
   'providerKey',
   'integrationConnection',
   'integrationState',
   'toolInvocation',
   'toolApproval',
-  'commandAudit',
-  'auditLog',
-  'feedback'
+  'auditLog'
 ];
 
 async function runRestore() {
@@ -42,7 +38,7 @@ async function runRestore() {
   const targetFileArg = args.find((a) => !a.startsWith('--'));
 
   console.log('================================================================');
-  console.log(`  F.R.I.D.A.Y. + E.D.I.T.H. Database Restore Engine ${isDryRun ? '(DRY RUN)' : ''}`);
+  console.log(`  F.R.I.D.A.Y. V1 Database Restore Engine ${isDryRun ? '(DRY RUN)' : ''}`);
   console.log('================================================================');
 
   if (!targetFileArg) {

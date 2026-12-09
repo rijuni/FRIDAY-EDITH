@@ -45,11 +45,8 @@ const envSchema = z.object({
   AI_REQUEST_TIMEOUT_MS: z.coerce.number().int().min(1000).max(120000).default(30000),
   AI_STREAM_TIMEOUT_MS: z.coerce.number().int().min(5000).max(600000).default(120000),
 
-  // Internal AI Microservice URLs
-  FRIDAY_AI_SERVICE_URL: z.string().url().default('http://localhost:8001'),
-  EDITH_ENGINE_SERVICE_URL: z.string().url().default('http://localhost:8002'),
-  EDITH_RUNNER_SERVICE_URL: z.string().url().default('http://localhost:8003'),
-  EDITH_WORKSPACES_DIR: z.string().default(path.resolve(__dirname, '../../../../runner-host/workspace/users'))
+  // Internal AI Microservice URL
+  FRIDAY_AI_SERVICE_URL: z.string().url().default('http://localhost:8001')
 });
 
 const parsed = envSchema.safeParse(process.env);

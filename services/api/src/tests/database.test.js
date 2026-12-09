@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { prisma } from '../repositories/prisma.js';
 
-test('Database Persistence: F.R.I.D.A.Y. and E.D.I.T.H. full 14-model suite and cascade rules', async () => {
+test('Database Persistence: F.R.I.D.A.Y. V1 14-model suite and cascade rules', async () => {
   const nonce = Date.now();
   const testEmail = `db_test_${nonce}@friday-edith.internal`;
 
@@ -114,63 +114,18 @@ test('Database Persistence: F.R.I.D.A.Y. and E.D.I.T.H. full 14-model suite and 
   });
   assert.ok(chunk.id);
 
-  // 5. Create E.D.I.T.H. Workspace, Agent Task, Checkpoint, and CommandApproval
-  const workspace = await prisma.workspaceProject.create({
-    data: {
-      userId: user.id,
-      name: 'Test Project Workspace',
-      localPath: 'M:\\Test-Workspace'
-    }
-  });
-  assert.ok(workspace.id);
-
-  const task = await prisma.agentTask.create({
-    data: {
-      projectId: workspace.id,
-      userId: user.id,
-      prompt: 'Implement database persistence',
-      status: 'RUNNING'
-    }
-  });
-  assert.ok(task.id);
-
-  const checkpoint = await prisma.checkpoint.create({
-    data: {
-      taskId: task.id,
-      snapshotHash: 'a1b2c3d4e5f6',
-      description: 'Initial database checkpoint',
-      filesChanged: JSON.stringify(['schema.prisma', 'database.test.js'])
-    }
-  });
-  assert.ok(checkpoint.id);
-
-  const approval = await prisma.commandApproval.create({
-    data: {
-      taskId: task.id,
-      command: 'npm run test:api',
-      riskTier: 'LOW',
-      status: 'APPROVED',
-      approvedByUserId: user.id
-    }
-  });
-  assert.ok(approval.id);
-
-  // 6. Verify Cascade Deletes
-  // Deleting user must cascade-delete Sessions, Conversations, Attachments, Memories, Workspaces, Tasks, Checkpoints
+  // 5. Verify Cascade Deletes
+  // Deleting user must cascade-delete Sessions, Conversations, Attachments, Memories, KnowledgeBases
   await prisma.user.delete({ where: { id: user.id } });
 
-  const [checkConv, checkSession, checkWorkspace, checkTask, checkAudit] = await Promise.all([
+  const [checkConv, checkSession, checkAudit] = await Promise.all([
     prisma.conversation.findUnique({ where: { id: conversation.id } }),
     prisma.session.findUnique({ where: { id: session.id } }),
-    prisma.workspaceProject.findUnique({ where: { id: workspace.id } }),
-    prisma.agentTask.findUnique({ where: { id: task.id } }),
     prisma.auditLog.findUnique({ where: { id: auditLog.id } })
   ]);
 
   assert.equal(checkConv, null, 'Cascade delete should remove associated conversation');
   assert.equal(checkSession, null, 'Cascade delete should remove associated session');
-  assert.equal(checkWorkspace, null, 'Cascade delete should remove associated workspace project');
-  assert.equal(checkTask, null, 'Cascade delete should remove associated agent task');
   assert.ok(checkAudit, 'Audit log must be preserved');
   assert.equal(checkAudit.userId, null, 'Audit log userId should be set to null on user deletion (SetNull)');
 

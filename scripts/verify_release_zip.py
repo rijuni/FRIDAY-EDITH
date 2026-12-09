@@ -23,19 +23,27 @@ DUMP_PATTERNS = [
 
 FORBIDDEN_DIR_NAMES = {
     ".git", "node_modules", ".venv", "venv", "ENV", "__pycache__",
-    ".pytest_cache", "dist", "build", ".tmp", "tmp", "backups",
+    ".pytest_cache", "dist", "build", ".tmp", "tmp", "backups", "output",
     ".system_generated",
 }
+
+EDITH_FORBIDDEN_PATH_PREFIXES = (
+    "services/edith-engine/",
+    "runner-host/",
+    "apps/web/src/features/edith/",
+    "apps/web/src/components/boot/edithboot.jsx",
+    "services/api/src/routes/v1/edith.routes.js",
+    "services/api/src/modules/integrations/adapters/github.adapter.js",
+)
 
 REQUIRED_CANONICAL_FILES = [
     "services/api/prisma/schema.prisma",
     "services/api/prisma/migrations/20261113000000_init/migration.sql",
-    "services/api/prisma/migrations/migration_lock.toml",
+    "services/api/prisma/migrations/20261208000000_remove_edith_models/migration.sql",
     "package.json",
     "package-lock.json",
     ".env.example",
     "README.md",
-    "PHASE_1_COMPLETION_REPORT.md",
 ]
 
 BINARY_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".ico", ".pdf", ".woff", ".woff2", ".ttf", ".eot"}
@@ -59,6 +67,11 @@ def _entry_violations(name, info):
     directory_parts = parts if info.is_dir() else parts[:-1]
     if any(part.lower() in FORBIDDEN_DIR_NAMES for part in directory_parts):
         violations.append(f"Forbidden directory component: {name}")
+
+    lower_full = name.lower()
+    for forbidden_prefix in EDITH_FORBIDDEN_PATH_PREFIXES:
+        if lower_full.startswith(forbidden_prefix) or lower_full == forbidden_prefix.rstrip("/"):
+            violations.append(f"E.D.I.T.H. entry not allowed in Friday V1 archive: {name}")
 
     basename = parts[-1] if parts else ""
     lower = basename.lower()
@@ -102,7 +115,7 @@ def _scan_entry(name, content):
 def verify_release_zip(zip_path):
     zip_path = os.path.abspath(zip_path)
     print("=" * 80)
-    print("  F.R.I.D.A.Y. + E.D.I.T.H. Release ZIP Verification")
+    print("  F.R.I.D.A.Y. V1 Release ZIP Verification")
     print("=" * 80)
     print(f"Target Archive: {zip_path}")
 
@@ -170,7 +183,7 @@ def verify_release_zip(zip_path):
 if __name__ == "__main__":
     target = sys.argv[1] if len(sys.argv) > 1 else os.path.join(
         os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-        "Friday-Edith-release.zip",
+        "Friday-V1-release.zip",
     )
     try:
         success = verify_release_zip(target)

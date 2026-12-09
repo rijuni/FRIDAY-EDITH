@@ -8,7 +8,7 @@ healthRouter.get('/', (req, res) => {
     status: 'healthy',
     timestamp: new Date().toISOString(),
     uptime: process.uptime(),
-    platform: 'F.R.I.D.A.Y. + E.D.I.T.H.',
+    platform: 'F.R.I.D.A.Y.',
     version: '2.1.0'
   });
 });

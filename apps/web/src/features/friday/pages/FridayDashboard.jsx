@@ -2,7 +2,6 @@ import React, { useState, useRef, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Sparkles,
-  Terminal,
   Paperclip,
   Mic,
   MicOff,
@@ -14,7 +13,6 @@ import {
   HelpCircle,
   MoreHorizontal,
   ChevronDown,
-  ExternalLink,
   Code,
   Compass,
   Lightbulb,
@@ -83,9 +81,6 @@ export function FridayDashboard() {
     conversationSearch,
     showArchivedConversations,
     activeConversationId,
-    activeProjectId,
-    projects,
-    isLoadingProjects,
     messages,
     selectedModel,
     availableModels,
@@ -105,8 +100,6 @@ export function FridayDashboard() {
     clearError,
     newChat,
     fetchConversations,
-    fetchProjects,
-    setActiveProjectId,
     selectConversation,
     deleteConversation,
     updateConversation,
@@ -140,7 +133,6 @@ export function FridayDashboard() {
 
   useEffect(() => {
     useFridayStore.getState().fetchModels();
-    fetchProjects();
   }, []);
 
   useEffect(() => () => {
@@ -290,15 +282,6 @@ export function FridayDashboard() {
     setEditDraft('');
     setFeatureNotice(null);
     await sendMessage(revisedText);
-  };
-
-  const handleProjectChange = async (event) => {
-    const projectId = event.target.value || null;
-    if (activeConversationId) {
-      await updateConversation(activeConversationId, { projectId });
-    } else {
-      setActiveProjectId(projectId);
-    }
   };
 
   const quickCards = [
@@ -479,9 +462,8 @@ export function FridayDashboard() {
                           }`}
                         />
                         {conv.isPinned && <Pin className="h-3 w-3 shrink-0 fill-current text-amber-300" aria-label="Pinned" />}
-                        <span className="min-w-0 flex-1 truncate" title={projects.find((project) => project.id === conv.projectId)?.name || conv.title || 'Untitled Conversation'}>
+                        <span className="min-w-0 flex-1 truncate" title={conv.title || 'Untitled Conversation'}>
                           {conv.title || 'Untitled Conversation'}
-                          {conv.projectId && <span className="ml-1 text-[9px] text-cyan-200/70">· {projects.find((project) => project.id === conv.projectId)?.name || 'project'}</span>}
                         </span>
                       </button>
                       <div className="relative mr-1">
@@ -641,18 +623,8 @@ export function FridayDashboard() {
               </div>
             </div>
 
-            {/* Right Action Buttons: E.D.I.T.H. Switcher */}
+            {/* Right Action Buttons */}
             <div className="flex items-center gap-3">
-              <button
-                type="button"
-                onClick={() => navigate('/edith')}
-                title="Switch to E.D.I.T.H. Developer IDE Workspace"
-                className="flex items-center gap-2 px-3.5 py-1.5 rounded-full glass-pill hover:border-purple-400 text-xs font-mono text-purple-200 hover:text-white transition-all shadow-lg hover:shadow-purple-500/25 group cursor-pointer"
-              >
-                <Terminal className="w-3.5 h-3.5 text-purple-300 group-hover:rotate-12 transition-transform" />
-                <span className="font-semibold tracking-wide">E.D.I.T.H. // IDE</span>
-                <ExternalLink className="w-3 h-3 text-purple-400" />
-              </button>
               <button
                 type="button"
                 aria-label="Conversation options"
@@ -930,22 +902,6 @@ export function FridayDashboard() {
                 </div>
               )}
 
-              <div className="flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2">
-                <span className="text-[11px] text-slate-400">Project context</span>
-                <select
-                  value={activeProjectId || ''}
-                  onChange={handleProjectChange}
-                  disabled={isStreaming || isLoadingMessages || isLoadingProjects}
-                  aria-label="Associate this conversation with an Edith project"
-                  className="max-w-[65%] truncate rounded-lg border border-cyan-300/15 bg-[#171224] px-2.5 py-1.5 text-[11px] text-cyan-100 disabled:opacity-50"
-                >
-                  <option value="">No project</option>
-                  {projects.map((project) => (
-                    <option key={project.id} value={project.id}>{project.name} · {project.defaultBranch}</option>
-                  ))}
-                </select>
-              </div>
-
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
@@ -1026,7 +982,6 @@ export function FridayDashboard() {
       <FridayHelpModal
         isOpen={helpOpen}
         onClose={() => setHelpOpen(false)}
-        onOpenEdith={() => navigate('/edith')}
       />
     </div>
   );
