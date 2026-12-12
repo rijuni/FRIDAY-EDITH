@@ -44,7 +44,7 @@ function buildConversationTitle(content) {
 }
 
 function extractSseData(lines) {
-  const result = { text: '', citations: null, metadata: {}, error: null, done: false };
+  const result = { text: '', citations: null, metadata: {}, error: null, errorCode: null, done: false };
   for (const line of lines) {
     const trimmed = line.replace(/\r$/, '');
     if (!trimmed.startsWith('data: ')) continue;
@@ -56,10 +56,11 @@ function extractSseData(lines) {
         result.citations = parsed.metadata.citations;
       } else if (parsed.event === 'error') {
         result.error = parsed.message || 'The provider stream failed.';
+        if (parsed.errorCode) result.errorCode = parsed.errorCode;
       } else if (parsed.event === 'done') {
         result.done = true;
       }
-      for (const key of ['is_mock', 'provider', 'total_tokens', 'prompt_tokens', 'completion_tokens']) {
+      for (const key of ['is_mock', 'provider', 'model', 'total_tokens', 'prompt_tokens', 'completion_tokens', 'fallback_from', 'fallback_provider']) {
         if (parsed.metadata?.[key] !== undefined) result.metadata[key] = parsed.metadata[key];
       }
     } catch {
@@ -144,18 +145,20 @@ async function parseStreamedDocument(req, { filename, mimeType, signal }) {
 }
 
 const CANONICAL_PROVIDER_MODELS = [
-  { id: 'claude-3-7-sonnet', label: 'Anthropic · Claude 3.7 Sonnet', provider: 'anthropic' },
-  { id: 'claude-3-5-sonnet', label: 'Anthropic · Claude 3.5 Sonnet', provider: 'anthropic' },
-  { id: 'gpt-4o', label: 'OpenAI · GPT-4o', provider: 'openai' },
+  { id: 'gpt-4o', label: 'OpenAI · GPT-4o', provider: 'openai', isDefaultForProvider: true },
   { id: 'gpt-4o-mini', label: 'OpenAI · GPT-4o Mini', provider: 'openai' },
-  { id: 'gemini-2-flash', label: 'Gemini · Gemini 2.0 Flash', provider: 'gemini' },
-  { id: 'gemini-1.5-pro', label: 'Gemini · Gemini 1.5 Pro', provider: 'gemini' }
+  { id: 'gpt-4.1', label: 'OpenAI · GPT-4.1', provider: 'openai' },
+  { id: 'claude-sonnet-4-6', label: 'Anthropic · Claude Sonnet 4.6', provider: 'anthropic', isDefaultForProvider: true },
+  { id: 'claude-haiku-4-5-20251001', label: 'Anthropic · Claude Haiku 4.5', provider: 'anthropic' },
+  { id: 'gemini-3.8-flash', label: 'Gemini · Gemini 3.8 Flash', provider: 'gemini', isDefaultForProvider: true },
+  { id: 'gemini-3.5-flash', label: 'Gemini · Gemini 3.5 Flash', provider: 'gemini' },
+  { id: 'gemini-3.5-flash-lite', label: 'Gemini · Gemini 3.5 Flash Lite', provider: 'gemini' }
 ];
 
 function resolveModelProvider(modelId) {
   const norm = String(modelId || '').toLowerCase();
   if (norm.startsWith('gemini') || norm.includes('google')) return 'gemini';
-  if (norm.startsWith('gpt') || norm.includes('openai') || norm.startsWith('o1') || norm.startsWith('o3')) return 'openai';
+  if (norm.startsWith('gpt') || norm.includes('openai') || norm.startsWith('o1') || norm.startsWith('o3') || norm.startsWith('o4')) return 'openai';
   if (norm.startsWith('claude') || norm.includes('anthropic')) return 'anthropic';
   return 'anthropic';
 }
@@ -193,6 +196,7 @@ async function fetchFridayModels(req) {
   }
 
   const userProviders = new Set(userKeys.map((k) => k.provider.toLowerCase()));
+  const defaultVaultProvider = userKeys.find((k) => k.isDefault)?.provider?.toLowerCase() || null;
   const systemModelIds = new Set(systemModels.map((m) => m.id));
 
   // Build merged model list
@@ -200,7 +204,7 @@ async function fetchFridayModels(req) {
 
   // 1. Add system models
   for (const m of systemModels) {
-    const prov = resolveModelProvider(m.id);
+    const prov = m.provider || resolveModelProvider(m.id);
     const hasUserKey = userProviders.has(prov);
     const isMock = providerMode === 'mock';
     mergedModels.push({
@@ -208,11 +212,13 @@ async function fetchFridayModels(req) {
       label: m.label || m.id,
       isAvailable: isMock || Boolean(m.isAvailable ?? true),
       configuredBy: hasUserKey ? 'user_vault' : (isMock ? 'mock' : 'system'),
-      provider: prov
+      provider: prov,
+      isDefaultForProvider: Boolean(m.is_default_for_provider),
+      capabilities: m.capabilities || null
     });
   }
 
-  // 2. If user has vaulted keys for providers whose models are not in system models, inject canonical models
+  // 2. Inject canonical models for providers unlocked via the user's personal Secret Vault
   for (const canon of CANONICAL_PROVIDER_MODELS) {
     if (userProviders.has(canon.provider) && !systemModelIds.has(canon.id)) {
       mergedModels.push({
@@ -220,13 +226,14 @@ async function fetchFridayModels(req) {
         label: canon.label,
         isAvailable: true,
         configuredBy: 'user_vault',
-        provider: canon.provider
+        provider: canon.provider,
+        isDefaultForProvider: Boolean(canon.isDefaultForProvider)
       });
       systemModelIds.add(canon.id);
     }
   }
 
-  // 3. Fallback: if list is empty, return canonical models with isAvailable: false
+  // 3. Fallback: if no models are available, return canonical catalog as unconfigured
   if (mergedModels.length === 0) {
     for (const canon of CANONICAL_PROVIDER_MODELS) {
       mergedModels.push({
@@ -234,13 +241,27 @@ async function fetchFridayModels(req) {
         label: canon.label,
         isAvailable: false,
         configuredBy: 'unconfigured',
-        provider: canon.provider
+        provider: canon.provider,
+        isDefaultForProvider: Boolean(canon.isDefaultForProvider)
       });
     }
   }
 
+  const availablePool = mergedModels.filter((m) => m.isAvailable && m.configuredBy !== 'unconfigured');
+  const preferredProvider =
+    (defaultVaultProvider && availablePool.some((m) => m.provider === defaultVaultProvider) ? defaultVaultProvider : null) ||
+    availablePool[0]?.provider ||
+    null;
+  const defaultModelEntry =
+    availablePool.find((m) => m.provider === preferredProvider && m.isDefaultForProvider) ||
+    availablePool.find((m) => m.provider === preferredProvider) ||
+    availablePool[0] ||
+    null;
+
   return {
     provider_mode: providerMode,
+    default_provider: preferredProvider,
+    default_model: defaultModelEntry?.id || null,
     models: mergedModels,
     user_configured_providers: [...userProviders]
   };
@@ -253,7 +274,7 @@ export async function createConversation(req, res, next) {
       data: {
         userId: req.user.id,
         title: title || 'New F.R.I.D.A.Y. Session',
-        modelPreference: modelPreference || 'claude-3-7-sonnet',
+        modelPreference: modelPreference || 'gpt-4o',
         systemPrompt: systemPrompt || 'You are F.R.I.D.A.Y., a high-intelligence AI assistant.'
       }
     });
@@ -534,12 +555,14 @@ export async function uploadAttachmentStream(req, res, next) {
     });
     return res.status(201).json({
       status: 'success',
-      data: { attachment: {
-        ...attachment,
-        chunkCount: parsedData.chunk_count ?? 1,
-        totalChars: parsedData.total_chars ?? parsedContent.length,
-        malwareScan: parsedData.malware_scan
-      } }
+      data: {
+        attachment: {
+          ...attachment,
+          chunkCount: parsedData.chunk_count ?? 1,
+          totalChars: parsedData.total_chars ?? parsedContent.length,
+          malwareScan: parsedData.malware_scan
+        }
+      }
     });
   } catch (error) {
     if (error?.name === 'AbortError' && !res.writableEnded) {
@@ -1011,7 +1034,7 @@ export async function sendMessage(req, res, next) {
         where: { id: conversationId },
         data: {
           ...(shouldRetitle ? { title: buildConversationTitle(content) } : {}),
-          modelPreference: model || conversation.modelPreference || 'claude-3-7-sonnet',
+          modelPreference: model || conversation.modelPreference || 'gpt-4o',
           systemPrompt: systemPrompt || conversation.systemPrompt || 'You are F.R.I.D.A.Y.',
           updatedAt: new Date()
         }
@@ -1041,7 +1064,7 @@ export async function sendMessage(req, res, next) {
     }
 
     const aiPayload = {
-      model: model || conversation.modelPreference || 'claude-3-7-sonnet',
+      model: model || conversation.modelPreference || 'gpt-4o',
       messages: formattedMessages,
       system_prompt: `${systemPrompt || conversation.systemPrompt || 'You are F.R.I.D.A.Y.'}`,
       knowledge_chunks: knowledgeChunks.map((chunk) => ({
@@ -1056,58 +1079,156 @@ export async function sendMessage(req, res, next) {
       ...(typeof temperature === 'number' ? { temperature } : {})
     };
 
-    // 4. Resolve provider-specific API key (User Vault -> Server Env fallback)
-    const effectiveModel = model || conversation.modelPreference || 'claude-3-7-sonnet';
-    const normModel = effectiveModel.toLowerCase();
-    const targetProvider = normModel.startsWith('gemini') || normModel.includes('google')
-      ? 'gemini'
-      : normModel.startsWith('gpt') || normModel.includes('openai') || normModel.includes('o1') || normModel.includes('o3')
-        ? 'openai'
-        : 'anthropic';
+    // 4. Resolve provider-specific API key & execute with graceful real-provider failover
+    // (Never falls back to MockProvider when a real provider fails.)
+    const effectiveModel = model || conversation.modelPreference || 'gpt-4o';
+    const targetProvider = resolveModelProvider(effectiveModel);
 
-    let resolvedKey = null;
-    try {
-      const keyInfo = await providerKeyService.resolveActiveKey({
-        userId: req.user.id,
-        provider: targetProvider
+    const resolveKeyForProvider = async (providerName) => {
+      try {
+        const keyInfo = await providerKeyService.resolveActiveKey({
+          userId: req.user.id,
+          provider: providerName
+        });
+        return keyInfo?.key || null;
+      } catch {
+        return null;
+      }
+    };
+
+    const ERROR_STATUS_MAP = {
+      PROVIDER_AUTH_FAILED: 401,
+      PROVIDER_RATE_LIMITED: 429,
+      PROVIDER_MODEL_UNSUPPORTED: 400,
+      MODEL_NOT_AVAILABLE: 400,
+      PROVIDER_NOT_CONFIGURED: 503,
+      PROVIDER_UNAVAILABLE: 503,
+      PROVIDER_TIMEOUT: 504
+    };
+
+    const SAFE_PROVIDER_MESSAGES = {
+      PROVIDER_NOT_CONFIGURED: 'The selected AI provider is not configured with an API key.',
+      MODEL_NOT_AVAILABLE: 'The selected model is not available in the configured provider.',
+      PROVIDER_AUTH_FAILED: 'Authentication failed for this AI provider. Check or update the API key in Settings.',
+      PROVIDER_RATE_LIMITED: 'Rate limit or quota reached for this AI provider. Retry shortly or switch models.',
+      PROVIDER_MODEL_UNSUPPORTED: 'The selected model is not supported by this provider.',
+      PROVIDER_TIMEOUT: 'The AI provider timed out before responding.',
+      PROVIDER_UNAVAILABLE: 'The selected AI provider is currently unavailable.'
+    };
+
+    const TRANSIENT_FAILOVER_CODES = new Set(['PROVIDER_UNAVAILABLE', 'PROVIDER_TIMEOUT', 'PROVIDER_RATE_LIMITED']);
+
+    const openUpstreamAttempt = async (modelToTry, keyToUse) => {
+      const attemptPayload = { ...aiPayload, model: modelToTry };
+      const resp = await fetch(`${getFridayAiUrl()}/v1/chat/stream`, {
+        method: 'POST',
+        signal: abortController.signal,
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Internal-Service-Token': config.INTERNAL_SERVICE_SECRET,
+          'X-User-Id': req.user.id,
+          'X-Request-Id': req.id || '',
+          ...(keyToUse ? { 'X-Provider-Api-Key': keyToUse } : {})
+        },
+        body: JSON.stringify(attemptPayload)
       });
-      if (keyInfo?.key) resolvedKey = keyInfo.key;
-    } catch {
-      // Fallback silently if vault lookup fails
+
+      if (!resp.ok || !resp.body) {
+        let errJson = null;
+        try { errJson = await resp.json(); } catch { /* ignore */ }
+        const code = errJson?.errorCode || 'AI_UPSTREAM_ERROR';
+        const status = ERROR_STATUS_MAP[code] || (resp.status >= 400 ? resp.status : 502);
+        return { ok: false, statusCode: status, errorCode: code, message: SAFE_PROVIDER_MESSAGES[code] || errJson?.message || 'Failed to connect to F.R.I.D.A.Y. AI service.' };
+      }
+
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      let initialChunkText = '';
+      let lineBuf = '';
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const text = decoder.decode(value, { stream: true });
+        initialChunkText += text;
+        lineBuf += text;
+        const lines = lineBuf.split('\n');
+        lineBuf = lines.pop() ?? '';
+        const peek = extractSseData(lines);
+        if (peek.error) {
+          await reader.cancel().catch(() => { });
+          const code = peek.errorCode || 'PROVIDER_UNAVAILABLE';
+          return {
+            ok: false,
+            statusCode: ERROR_STATUS_MAP[code] || 503,
+            errorCode: code,
+            message: SAFE_PROVIDER_MESSAGES[code] || peek.error
+          };
+        }
+        if (peek.text || peek.citations || peek.done || initialChunkText.includes('event: thinking')) {
+          return { ok: true, reader, decoder, initialChunkText, preLineBuf: lineBuf };
+        }
+      }
+
+      // Stream ended after initial read without explicit error
+      if (lineBuf) {
+        const peekLast = extractSseData([lineBuf]);
+        if (peekLast.error) {
+          const code = peekLast.errorCode || 'PROVIDER_UNAVAILABLE';
+          return {
+            ok: false,
+            statusCode: ERROR_STATUS_MAP[code] || 503,
+            errorCode: code,
+            message: SAFE_PROVIDER_MESSAGES[code] || peekLast.error
+          };
+        }
+      }
+      return { ok: true, reader, decoder, initialChunkText, preLineBuf: lineBuf };
+    };
+
+    const primaryKey = await resolveKeyForProvider(targetProvider);
+    let activeStream = await openUpstreamAttempt(effectiveModel, primaryKey);
+    let activeFallbackMeta = null;
+
+    if (!activeStream.ok && TRANSIENT_FAILOVER_CODES.has(activeStream.errorCode)) {
+      let modelCatalog = null;
+      try {
+        modelCatalog = await fetchFridayModels(req);
+      } catch {
+        modelCatalog = null;
+      }
+
+      if (modelCatalog && modelCatalog.provider_mode !== 'mock') {
+        const triedProviders = new Set([targetProvider]);
+        const fallbackCandidates = [];
+        for (const m of modelCatalog.models || []) {
+          if (!m.isAvailable || m.configuredBy === 'mock' || m.configuredBy === 'unconfigured') continue;
+          if (triedProviders.has(m.provider)) continue;
+          triedProviders.add(m.provider);
+          fallbackCandidates.push(m);
+        }
+
+        for (const cand of fallbackCandidates) {
+          const candKey = await resolveKeyForProvider(cand.provider);
+          logger.warn(
+            { failedProvider: targetProvider, failedModel: effectiveModel, fallbackProvider: cand.provider, fallbackModel: cand.id, requestId: req.id },
+            'Primary real AI provider unavailable; attempting graceful failover to alternate real provider'
+          );
+          const attempt = await openUpstreamAttempt(cand.id, candKey);
+          if (attempt.ok) {
+            activeStream = attempt;
+            activeFallbackMeta = { fallback_from: effectiveModel, fallback_provider: cand.provider };
+            break;
+          }
+        }
+      }
     }
 
-    // Call internal Friday AI SSE endpoint with service credentials & correlation ID
-    const aiResponse = await fetch(`${getFridayAiUrl()}/v1/chat/stream`, {
-      method: 'POST',
-      signal: abortController.signal,
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Internal-Service-Token': config.INTERNAL_SERVICE_SECRET,
-        'X-User-Id': req.user.id,
-        'X-Request-Id': req.id || '',
-        ...(resolvedKey ? { 'X-Provider-Api-Key': resolvedKey } : {})
-      },
-      body: JSON.stringify(aiPayload)
-    });
-
-    if (!aiResponse.ok || !aiResponse.body) {
-      let errorCode = 'AI_UPSTREAM_ERROR';
-      try {
-        const errJson = await aiResponse.json();
-        if (errJson?.errorCode) errorCode = errJson.errorCode;
-      } catch {
-        // Ignore non-JSON error body
-      }
-      const statusCode = aiResponse.status === 400 ? 400 : aiResponse.status === 503 ? 503 : aiResponse.status === 504 ? 504 : 502;
-      const providerMessages = {
-        PROVIDER_NOT_CONFIGURED: 'The selected AI provider is not configured with a server-side API key.',
-        MODEL_NOT_AVAILABLE: 'The selected model is not available in the configured provider.'
-      };
-      return res.status(statusCode).json({
+    if (!activeStream.ok) {
+      return res.status(activeStream.statusCode).json({
         status: 'error',
-        statusCode,
-        errorCode,
-        message: providerMessages[errorCode] || 'Failed to connect to F.R.I.D.A.Y. AI Intelligence Service'
+        statusCode: activeStream.statusCode,
+        errorCode: activeStream.errorCode,
+        message: activeStream.message
       });
     }
 
@@ -1118,22 +1239,20 @@ export async function sendMessage(req, res, next) {
     res.setHeader('X-Accel-Buffering', 'no');
 
     let fullAssistantResponse = '';
-    let assistantMetadata = {};
+    let assistantMetadata = activeFallbackMeta ? { ...activeFallbackMeta } : {};
     let upstreamStreamError = null;
     let upstreamStreamCompleted = false;
     let sseLineBuffer = '';
-    const reader = aiResponse.body.getReader();
-    const decoder = new TextDecoder();
 
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
+    if (activeFallbackMeta && !clientDisconnected && !res.writableEnded) {
+      res.write(`event: meta\ndata: ${JSON.stringify({ event: 'meta', text: '', metadata: activeFallbackMeta })}\n\n`);
+    }
 
-      const chunkText = decoder.decode(value, { stream: true });
+    const consumeChunkText = (chunkText) => {
+      if (!chunkText) return;
       if (!clientDisconnected && !res.writableEnded) {
         res.write(chunkText);
       }
-
       sseLineBuffer += chunkText;
       const lines = sseLineBuffer.split('\n');
       sseLineBuffer = lines.pop() ?? '';
@@ -1143,6 +1262,15 @@ export async function sendMessage(req, res, next) {
       if (parsed.done) upstreamStreamCompleted = true;
       if (parsed.citations) assistantMetadata.citations = parsed.citations;
       Object.assign(assistantMetadata, parsed.metadata);
+    };
+
+    consumeChunkText(activeStream.initialChunkText);
+
+    const { reader, decoder } = activeStream;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      consumeChunkText(decoder.decode(value, { stream: true }));
     }
 
     if (sseLineBuffer) {

@@ -1,4 +1,5 @@
 import asyncio
+import inspect
 import json
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, Request
@@ -22,7 +23,7 @@ class ChatMessage(BaseModel):
 
 
 class ChatStreamRequest(BaseModel):
-    model: str = Field(default="claude-3-7-sonnet", max_length=100)
+    model: str = Field(default="gpt-4o", max_length=100)
     messages: List[ChatMessage] = Field(..., min_length=1, max_length=settings.MAX_MESSAGES_PER_REQUEST)
     system_prompt: Optional[str] = Field(
         default="You are F.R.I.D.A.Y., a high-intelligence AI assistant.",
@@ -35,14 +36,32 @@ class ChatStreamRequest(BaseModel):
     api_key: Optional[str] = Field(None, max_length=500)
 
 
+class ValidateKeyRequest(BaseModel):
+    provider: str = Field(..., min_length=2, max_length=40)
+    api_key: str = Field(..., min_length=8, max_length=500)
+
+
 @router.get("/models")
 async def list_models(user_id: str = Depends(verify_internal_caller)):
     return {
         "status": "success",
         "data": {
             "provider_mode": settings.FRIDAY_AI_PROVIDER,
+            "configured_providers": model_router.configured_providers(),
             "models": model_router.available_models(),
         },
+    }
+
+
+@router.post("/validate-key")
+async def validate_provider_key(
+    req: ValidateKeyRequest,
+    user_id: str = Depends(verify_internal_caller)
+):
+    result = await model_router.verify_provider_credentials(req.provider, req.api_key)
+    return {
+        "status": "success" if result.get("valid") else "fail",
+        "data": result,
     }
 
 
@@ -53,12 +72,14 @@ async def stream_chat(
     user_id: str = Depends(verify_internal_caller)
 ):
     forwarded_api_key = request.headers.get("x-provider-api-key") or req.api_key
-    import inspect
-    sig = inspect.signature(model_router.resolve_provider)
-    if "api_key" in sig.parameters or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()):
+    resolve_sig = inspect.signature(model_router.resolve_provider)
+    if "api_key" in resolve_sig.parameters or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in resolve_sig.parameters.values()
+    ):
         provider = model_router.resolve_provider(req.model, api_key=forwarded_api_key)
     else:
         provider = model_router.resolve_provider(req.model)
+
     raw_messages = [{"role": m.role, "content": m.content} for m in req.messages]
     compacted_messages = context_manager.prune_and_assemble(
         messages=raw_messages,
@@ -116,13 +137,13 @@ async def stream_chat(
         system_prompt=effective_system_prompt,
     )
 
-    forwarded_api_key = request.headers.get("x-provider-api-key") or req.api_key
     logger.debug(f"Starting stream for user={user_id} model={provider.model_id} turns={len(compacted_messages)}")
 
-    import inspect
-    sig = inspect.signature(provider.generate_stream)
+    stream_sig = inspect.signature(provider.generate_stream)
     stream_kwargs = {}
-    if "api_key" in sig.parameters or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()):
+    if "api_key" in stream_sig.parameters or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in stream_sig.parameters.values()
+    ):
         stream_kwargs["api_key"] = forwarded_api_key
 
     async def event_generator():
@@ -151,6 +172,7 @@ async def stream_chat(
                     "text": chunk.text,
                     "metadata": {
                         "is_mock": provider.is_mock,
+                        "model": provider.model_id,
                         "provider": provider.model_id,
                         **chunk.metadata
                     }
@@ -182,4 +204,3 @@ async def stream_chat(
             }
 
     return EventSourceResponse(event_generator())
-

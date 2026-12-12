@@ -17,7 +17,15 @@ settings.FRIDAY_AI_PROVIDER = "mock"
 settings.OPENAI_API_KEY = None
 settings.ANTHROPIC_API_KEY = None
 settings.GEMINI_API_KEY = None
-from app.core.errors import ProviderConfigurationException, FridayAIException
+from app.core.errors import (
+    ProviderAuthenticationException,
+    ProviderConfigurationException,
+    ProviderModelException,
+    ProviderRateLimitException,
+    ProviderTimeoutException,
+    ProviderUnavailableException,
+    FridayAIException,
+)
 from app.core.logging import RedactingContextFilter
 from app.context.window import context_manager
 from app.rag.retriever import retriever
@@ -338,6 +346,7 @@ def test_openai_provider_normalizes_sse_without_network():
         async def aiter_lines(self):
             yield 'data: {"choices":[{"delta":{"content":"Hello"}}]}'
             yield 'data: {"choices":[{"delta":{"content":" world"}}]}'
+            yield 'data: {"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":5,"total_tokens":17}}'
             yield 'data: [DONE]'
         async def aclose(self):
             return None
@@ -366,8 +375,12 @@ def test_openai_provider_normalizes_sse_without_network():
         chunks = asyncio.run(collect())
         assert [chunk.text for chunk in chunks if chunk.event == "chunk"] == ["Hello", " world"]
         assert chunks[-1].event == "done"
+        assert chunks[-1].metadata["prompt_tokens"] == 12
+        assert chunks[-1].metadata["completion_tokens"] == 5
+        assert chunks[-1].metadata["total_tokens"] == 17
         assert FakeClient.request["headers"]["Authorization"] == "Bearer unit-test-key"
         assert FakeClient.request["json"]["stream"] is True
+        assert FakeClient.request["json"]["stream_options"] == {"include_usage": True}
     finally:
         http_providers.httpx.AsyncClient = original_client
         settings.OPENAI_API_KEY = original_key
@@ -376,16 +389,11 @@ def test_openai_provider_normalizes_sse_without_network():
 def test_anthropic_and_gemini_provider_stream_normalization():
     class FakeResponse:
         status_code = 200
-        def __init__(self, lines=None, json_data=None):
+        def __init__(self, lines=None):
             self.lines = lines or []
-            self._json_data = json_data
         async def aiter_lines(self):
             for line in self.lines:
                 yield line
-        def json(self):
-            if self._json_data is not None:
-                return self._json_data
-            return {"candidates": [{"content": {"parts": [{"text": "Gemini"}]}}]}
         async def aclose(self):
             return None
 
@@ -402,11 +410,14 @@ def test_anthropic_and_gemini_provider_stream_normalization():
             return FakeClient.last_request
         async def send(self, request, stream=True):
             if "anthropic.com" in request["url"]:
-                return FakeResponse(['data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"Claude"}}'])
-            return FakeResponse(['data: {"candidates":[{"content":{"parts":[{"text":"Gemini"}]}}]}'])
-        async def post(self, url, headers=None, json=None):
-            FakeClient.last_request = {"method": "POST", "url": url, "headers": headers or {}, "json": json or {}}
-            return FakeResponse(json_data={"candidates": [{"content": {"parts": [{"text": "Gemini"}]}}]})
+                return FakeResponse([
+                    'data: {"type":"message_start","message":{"usage":{"input_tokens":14}}}',
+                    'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"Claude"}}',
+                    'data: {"type":"message_delta","usage":{"output_tokens":6}}',
+                ])
+            return FakeResponse([
+                'data: {"candidates":[{"content":{"parts":[{"text":"Gemini"}]}}],"usageMetadata":{"promptTokenCount":9,"candidatesTokenCount":4,"totalTokenCount":13}}'
+            ])
         async def aclose(self):
             return None
 
@@ -420,15 +431,133 @@ def test_anthropic_and_gemini_provider_stream_normalization():
             return [chunk async for chunk in provider.generate_stream([{"role": "user", "content": "Hello"}], system_prompt="Be safe")]
         anthropic = asyncio.run(collect(AnthropicProvider(settings.ANTHROPIC_MODEL)))
         assert [item.text for item in anthropic if item.event == "chunk"] == ["Claude"]
+        assert anthropic[-1].metadata["total_tokens"] == 20
         assert FakeClient.last_request["headers"]["x-api-key"] == "anthropic-test-key"
         assert FakeClient.last_request["json"]["system"] == "Be safe"
         gemini = asyncio.run(collect(GeminiProvider(settings.GEMINI_MODEL)))
         assert [item.text for item in gemini if item.event == "chunk"] == ["Gemini"]
+        assert gemini[-1].metadata["total_tokens"] == 13
+        assert ":streamGenerateContent?alt=sse" in FakeClient.last_request["url"]
         assert FakeClient.last_request["headers"]["x-goog-api-key"] == "gemini-test-key"
         assert FakeClient.last_request["json"]["systemInstruction"]["parts"][0]["text"] == "Be safe"
     finally:
         http_providers.httpx.AsyncClient = original_client
         settings.ANTHROPIC_API_KEY, settings.GEMINI_API_KEY = original_keys
+
+
+def test_provider_error_classification_and_timeouts():
+    class FakeErrResponse:
+        def __init__(self, status_code, body=b'{"error":{"message":"invalid key"}}'):
+            self.status_code = status_code
+            self._body = body
+        async def aread(self):
+            return self._body
+        async def aclose(self):
+            return None
+
+    class FakeErrClient:
+        mode = "http"
+        status_code = 401
+        body = b"{}"
+        def __init__(self, **kwargs):
+            pass
+        def build_request(self, method, url, headers, json):
+            return {"url": url}
+        async def send(self, request, stream=True):
+            if FakeErrClient.mode == "timeout":
+                raise http_providers.httpx.ReadTimeout("timeout")
+            if FakeErrClient.mode == "connect":
+                raise http_providers.httpx.ConnectError("unreachable")
+            return FakeErrResponse(FakeErrClient.status_code, FakeErrClient.body)
+        async def aclose(self):
+            return None
+
+    original_client = http_providers.httpx.AsyncClient
+    original_key = settings.OPENAI_API_KEY
+    http_providers.httpx.AsyncClient = FakeErrClient
+    settings.OPENAI_API_KEY = "sk-test-invalid"
+    try:
+        async def run_openai():
+            p = OpenAIProvider("gpt-4o")
+            return [c async for c in p.generate_stream([{"role": "user", "content": "Hi"}])]
+
+        for code, exc_cls in [
+            (401, ProviderAuthenticationException),
+            (429, ProviderRateLimitException),
+            (404, ProviderModelException),
+            (503, ProviderUnavailableException),
+        ]:
+            FakeErrClient.mode = "http"
+            FakeErrClient.status_code = code
+            try:
+                asyncio.run(run_openai())
+                raise AssertionError(f"Expected {exc_cls.__name__} for HTTP {code}")
+            except exc_cls:
+                pass
+
+        FakeErrClient.mode = "timeout"
+        try:
+            asyncio.run(run_openai())
+            raise AssertionError("Expected ProviderTimeoutException")
+        except ProviderTimeoutException:
+            pass
+
+        FakeErrClient.mode = "connect"
+        try:
+            asyncio.run(run_openai())
+            raise AssertionError("Expected ProviderUnavailableException")
+        except ProviderUnavailableException:
+            pass
+    finally:
+        http_providers.httpx.AsyncClient = original_client
+        settings.OPENAI_API_KEY = original_key
+
+
+def test_legacy_alias_remap_and_vault_override_in_mock_mode():
+    prev = (
+        settings.FRIDAY_AI_PROVIDER,
+        settings.ANTHROPIC_API_KEY,
+        settings.ANTHROPIC_MODEL,
+        settings.GEMINI_API_KEY,
+        settings.GEMINI_MODEL,
+    )
+    try:
+        settings.FRIDAY_AI_PROVIDER = "auto"
+        settings.ANTHROPIC_API_KEY = "sk-ant-test-key"
+        settings.ANTHROPIC_MODEL = "claude-sonnet-4-6"
+        settings.GEMINI_API_KEY = "AIza-test-gemini-key"
+        settings.GEMINI_MODEL = "gemini-3.8-flash"
+        provider = model_router.resolve_provider("claude-3-7-sonnet")
+        assert provider.model_id == "claude-sonnet-4-6"
+        assert provider.is_mock is False
+
+        gemini_legacy = model_router.resolve_provider("gemini-2.5-flash")
+        assert gemini_legacy.model_id == "gemini-3.8-flash"
+        assert gemini_legacy.is_mock is False
+
+        gemini_pro_legacy = model_router.resolve_provider("gemini-2.5-pro")
+        assert gemini_pro_legacy.model_id == "gemini-3.8-flash"
+
+        gemini_ids = [m["id"] for m in model_router.available_models() if m["provider"] == "gemini"]
+        assert "gemini-3.8-flash" in gemini_ids
+        assert "gemini-3.5-flash" in gemini_ids
+        assert "gemini-3.5-flash-lite" in gemini_ids
+        assert "gemini-2.5-flash" not in gemini_ids
+        assert "gemini-2.5-pro" not in gemini_ids
+
+        settings.FRIDAY_AI_PROVIDER = "mock"
+        settings.ANTHROPIC_API_KEY = None
+        vault_provider = model_router.resolve_provider("claude-3-7-sonnet", api_key="sk-ant-vault-override")
+        assert vault_provider.model_id == "claude-sonnet-4-6"
+        assert vault_provider.is_mock is False
+    finally:
+        (
+            settings.FRIDAY_AI_PROVIDER,
+            settings.ANTHROPIC_API_KEY,
+            settings.ANTHROPIC_MODEL,
+            settings.GEMINI_API_KEY,
+            settings.GEMINI_MODEL,
+        ) = prev
 
 
 def test_clamav_scanner_protocol_and_fail_closed():
@@ -558,9 +687,11 @@ if __name__ == "__main__":
     test_provider_router_never_falls_back_to_mock()
     test_openai_provider_normalizes_sse_without_network()
     test_anthropic_and_gemini_provider_stream_normalization()
+    test_provider_error_classification_and_timeouts()
+    test_legacy_alias_remap_and_vault_override_in_mock_mode()
     test_clamav_scanner_protocol_and_fail_closed()
     test_chat_stream_injects_scoped_retrieval_and_user_memory()
     test_forwarded_user_provider_key_supported()
-    print("All 18 F.R.I.D.A.Y. AI Python tests passed successfully.")
+    print("All 20 F.R.I.D.A.Y. AI Python tests passed successfully.")
 
 

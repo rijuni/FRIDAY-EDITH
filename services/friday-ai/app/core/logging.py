@@ -9,7 +9,7 @@ request_id_var: ContextVar[str] = ContextVar("request_id", default="-")
 _SECRET_PATTERNS = [
     (re.compile(r"(Bearer\s+)[A-Za-z0-9\-._~+/]+=*", re.IGNORECASE), r"\1[REDACTED]"),
     (re.compile(r"\b(sk-[A-Za-z0-9_-]{8,}|AIza[0-9A-Za-z\-_]{16,})\b"), "[REDACTED_KEY]"),
-    (re.compile(r'("?(?:api[_-]?key|token|secret|password|prompt|content)"?\s*[:=]\s*)"[^"]*"', re.IGNORECASE), r'\1"[REDACTED]"'),
+    (re.compile(r'("?(?:api[_-]?key|x-api-key|x-goog-api-key|x-provider-api-key|token|secret|password|prompt|content)"?\s*[:=]\s*)"[^"]*"', re.IGNORECASE), r'\1"[REDACTED]"'),
 ]
 
 

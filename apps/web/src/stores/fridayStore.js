@@ -4,19 +4,31 @@ import { apiFetch, safeParseJson } from '../lib/apiClient.js';
 const DEFAULT_SYSTEM_PROMPT = 'You are F.R.I.D.A.Y., a high-intelligence AI assistant.';
 const LEGACY_MODEL_PROVIDERS = {
   'claude-3-7-sonnet': 'Anthropic',
-  'gemini-2-flash': 'Gemini'
+  'claude-3-5-sonnet': 'Anthropic',
+  'gemini-2-flash': 'Gemini',
+  'gemini-1.5-pro': 'Gemini',
+  'gemini-2.5-flash': 'Gemini',
+  'gemini-2.5-pro': 'Gemini'
 };
 let modelRequestSequence = 0;
 let conversationFetchSequence = 0;
 
-function resolveAvailableModel(modelId, models) {
+function resolveAvailableModel(modelId, models, preferredDefaultModel = null) {
   const selectable = models.filter((model) => model.isAvailable !== false);
   const pool = selectable.length > 0 ? selectable : models;
-  if (pool.some((model) => model.id === modelId)) return modelId;
+  if (modelId && pool.some((model) => model.id === modelId)) {
+    if (modelId in LEGACY_MODEL_PROVIDERS && preferredDefaultModel && pool.some((m) => m.id === preferredDefaultModel)) {
+      return preferredDefaultModel;
+    }
+    return modelId;
+  }
   const legacyProvider = LEGACY_MODEL_PROVIDERS[modelId];
   if (legacyProvider) {
     const matchingProvider = pool.find((model) => model.label?.startsWith(`${legacyProvider} ·`));
     if (matchingProvider) return matchingProvider.id;
+  }
+  if (preferredDefaultModel && pool.some((model) => model.id === preferredDefaultModel)) {
+    return preferredDefaultModel;
   }
   return pool[0]?.id || modelId;
 }
@@ -30,9 +42,11 @@ const INITIAL_STATE = {
   showArchivedConversations: false,
   activeConversationId: null,
   messages: [],
-  selectedModel: 'claude-3-7-sonnet',
+  selectedModel: 'gpt-4o',
   availableModels: [],
+  defaultProvider: null,
   providerMode: 'unknown',
+  hasSelectedModelManually: false,
   isLoadingModels: false,
   systemPrompt: DEFAULT_SYSTEM_PROMPT,
   temperature: 0.7,
@@ -52,10 +66,11 @@ const INITIAL_STATE = {
 export const useFridayStore = create((set, get) => ({
   ...INITIAL_STATE,
 
-  setModel: (model) => set({ selectedModel: model }),
+  setModel: (model) => set({ selectedModel: model, hasSelectedModelManually: true }),
   setPreferences: ({ selectedModel, systemPrompt, temperature }) =>
     set((state) => ({
       selectedModel: selectedModel || state.selectedModel,
+      hasSelectedModelManually: selectedModel ? true : state.hasSelectedModelManually,
       systemPrompt:
         typeof systemPrompt === 'string' && systemPrompt.trim()
           ? systemPrompt.trim()
@@ -222,11 +237,20 @@ export const useFridayStore = create((set, get) => ({
         return;
       }
       const models = payload.data.models;
+      const defaultModel = payload.data.default_model || null;
       set((state) => ({
         availableModels: models,
+        defaultProvider: payload.data.default_provider || null,
         providerMode: payload.data.provider_mode || 'unknown',
         isLoadingModels: false,
-        ...(models.length ? { selectedModel: resolveAvailableModel(state.selectedModel, models) } : {})
+        ...(models.length
+          ? {
+              selectedModel:
+                !state.hasSelectedModelManually && defaultModel
+                  ? resolveAvailableModel(defaultModel, models, defaultModel)
+                  : resolveAvailableModel(state.selectedModel, models, defaultModel)
+            }
+          : {})
       }));
     } catch {
       if (requestSequence !== modelRequestSequence) return;
@@ -276,7 +300,16 @@ export const useFridayStore = create((set, get) => ({
         return {
           ...message,
           citations: Array.isArray(metadata?.citations) ? metadata.citations : [],
-          isMock: metadata?.is_mock === true
+          isMock: metadata?.is_mock === true,
+          usage: metadata?.total_tokens !== undefined
+            ? {
+                promptTokens: metadata.prompt_tokens,
+                completionTokens: metadata.completion_tokens,
+                totalTokens: metadata.total_tokens
+              }
+            : null,
+          fallbackFrom: metadata?.fallback_from || null,
+          modelUsed: metadata?.model || metadata?.provider || null
         };
       });
       set({
@@ -525,6 +558,9 @@ export const useFridayStore = create((set, get) => ({
       let streamError = null;
       let streamCompleted = false;
       let responseCitations = [];
+      let responseUsage = null;
+      let fallbackFrom = null;
+      let modelUsed = null;
 
       const processLines = (lines) => {
         for (const rawLine of lines) {
@@ -535,10 +571,25 @@ export const useFridayStore = create((set, get) => ({
             if (frame?.metadata?.is_mock) {
               set({ isMockResponse: true });
             }
+            if (frame?.metadata?.fallback_from) {
+              fallbackFrom = frame.metadata.fallback_from;
+            }
+            if (frame?.metadata?.model || frame?.metadata?.provider) {
+              modelUsed = frame.metadata.model || frame.metadata.provider;
+            }
             if (frame.event === 'citations' && Array.isArray(frame.metadata?.citations)) {
               responseCitations = frame.metadata.citations;
             }
-            if (frame.event === 'done') streamCompleted = true;
+            if (frame.event === 'done') {
+              streamCompleted = true;
+              if (frame.metadata?.total_tokens !== undefined) {
+                responseUsage = {
+                  promptTokens: frame.metadata.prompt_tokens,
+                  completionTokens: frame.metadata.completion_tokens,
+                  totalTokens: frame.metadata.total_tokens
+                };
+              }
+            }
             if (frame.event === 'chunk' && typeof frame.text === 'string') {
               set((state) => ({ streamBuffer: state.streamBuffer + frame.text }));
             } else if (frame.event === 'error') {
@@ -580,7 +631,10 @@ export const useFridayStore = create((set, get) => ({
                 role: 'assistant',
                 content: finalContent,
                 isMock: state.isMockResponse,
-                citations: responseCitations
+                citations: responseCitations,
+                usage: responseUsage,
+                fallbackFrom,
+                modelUsed
               }
             ]
           : state.messages,

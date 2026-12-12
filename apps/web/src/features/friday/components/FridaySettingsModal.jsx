@@ -17,7 +17,7 @@ export function FridaySettingsModal({ isOpen, onClose }) {
   const { selectedModel, availableModels, providerMode, isLoadingModels, fetchModels, systemPrompt, temperature, setPreferences } = useFridayStore();
 
   const [displayName, setDisplayName] = useState(user?.name || '');
-  const [modelChoice, setModelChoice] = useState(selectedModel || 'claude-3-7-sonnet');
+  const [modelChoice, setModelChoice] = useState(selectedModel || 'gpt-4o');
   const [promptText, setPromptText] = useState(systemPrompt || DEFAULT_SYSTEM_PROMPT);
   const [tempValue, setTempValue] = useState(temperature ?? 0.7);
   const [isSaving, setIsSaving] = useState(false);
@@ -32,6 +32,9 @@ export function FridaySettingsModal({ isOpen, onClose }) {
   const [revealKey, setRevealKey] = useState({});
   const [savingProvider, setSavingProvider] = useState(null);
   const [deletingProvider, setDeletingProvider] = useState(null);
+  const [validatingProvider, setValidatingProvider] = useState(null);
+  const [defaultingProvider, setDefaultingProvider] = useState(null);
+  const [validationState, setValidationState] = useState({});
 
   const fetchProviderKeys = async () => {
     try {
@@ -53,7 +56,7 @@ export function FridaySettingsModal({ isOpen, onClose }) {
       return;
     }
     setDisplayName(user?.name || '');
-    setModelChoice(selectedModel || 'claude-3-7-sonnet');
+    setModelChoice(selectedModel || 'gpt-4o');
     setPromptText(systemPrompt || DEFAULT_SYSTEM_PROMPT);
     setTempValue(temperature ?? 0.7);
     setStatusMsg(null);
@@ -99,6 +102,7 @@ export function FridaySettingsModal({ isOpen, onClose }) {
       // Zero-out input state immediately: never leak in memory
       setKeyInputs((prev) => ({ ...prev, [provider]: '' }));
       setShowKeyInput((prev) => ({ ...prev, [provider]: false }));
+      setValidationState((prev) => { const next = { ...prev }; delete next[provider]; return next; });
       await fetchProviderKeys();
       fetchModels();
       setStatusMsg(`${provider.toUpperCase()} API key encrypted with AES-256-GCM and saved to your personal vault.`);
@@ -106,6 +110,55 @@ export function FridaySettingsModal({ isOpen, onClose }) {
       setErrorMsg(err?.message || `Failed to save ${provider} API key.`);
     } finally {
       setSavingProvider(null);
+    }
+  };
+
+  const handleValidateProviderKey = async (provider) => {
+    setErrorMsg(null);
+    setStatusMsg(null);
+    setValidatingProvider(provider);
+    try {
+      const candidateInput = (keyInputs[provider] || '').trim();
+      const res = await apiFetch('/v1/auth/provider-keys/validate', {
+        method: 'POST',
+        body: JSON.stringify({
+          provider,
+          ...(candidateInput ? { apiKey: candidateInput } : {})
+        })
+      });
+      const payload = await safeParseJson(res);
+      const valid = Boolean(payload?.data?.valid);
+      setValidationState((prev) => ({ ...prev, [provider]: valid ? 'verified' : 'invalid' }));
+      if (valid) {
+        setStatusMsg(payload?.data?.message || `${provider.toUpperCase()} credentials verified.`);
+      } else {
+        setErrorMsg(payload?.data?.message || `Unable to verify ${provider.toUpperCase()} API key.`);
+      }
+    } catch (err) {
+      setValidationState((prev) => ({ ...prev, [provider]: 'invalid' }));
+      setErrorMsg(err?.message || `Validation request failed for ${provider}.`);
+    } finally {
+      setValidatingProvider(null);
+    }
+  };
+
+  const handleSetDefaultProvider = async (provider) => {
+    setErrorMsg(null);
+    setStatusMsg(null);
+    setDefaultingProvider(provider);
+    try {
+      const res = await apiFetch(`/v1/auth/provider-keys/${encodeURIComponent(provider)}/default`, {
+        method: 'PATCH'
+      });
+      const payload = await safeParseJson(res);
+      if (!res.ok) throw new Error(payload?.message || `Failed to set ${provider} as default.`);
+      await fetchProviderKeys();
+      fetchModels();
+      setStatusMsg(`${provider.toUpperCase()} marked as your default AI provider.`);
+    } catch (err) {
+      setErrorMsg(err?.message || `Unable to set ${provider} as default.`);
+    } finally {
+      setDefaultingProvider(null);
     }
   };
 
@@ -284,7 +337,7 @@ export function FridaySettingsModal({ isOpen, onClose }) {
               <button
                 type="button"
                 onClick={() => {
-                  setModelChoice('claude-3-7-sonnet');
+                  setModelChoice(availableModels[0]?.id || 'gpt-4o');
                   setPromptText(DEFAULT_SYSTEM_PROMPT);
                   setTempValue(0.7);
                 }}
@@ -388,11 +441,14 @@ export function FridaySettingsModal({ isOpen, onClose }) {
                 const isShowingInput = showKeyInput[prov.id] || !isConfigured;
                 const isSavingThis = savingProvider === prov.id;
                 const isDeletingThis = deletingProvider === prov.id;
+                const isValidatingThis = validatingProvider === prov.id;
+                const isDefaultingThis = defaultingProvider === prov.id;
+                const keyCheck = validationState[prov.id];
 
                 return (
                   <div key={prov.id} className="p-3 rounded-xl bg-black/25 border border-white/10 space-y-2">
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
                         <span className="font-medium text-slate-200">{prov.label}</span>
                         {isConfigured ? (
                           <span className="inline-flex items-center gap-1 text-[10px] text-emerald-300 bg-emerald-500/15 border border-emerald-400/30 px-2 py-0.5 rounded-md font-mono">
@@ -404,9 +460,39 @@ export function FridaySettingsModal({ isOpen, onClose }) {
                             Not Configured
                           </span>
                         )}
+                        {configuredKey?.isDefault && (
+                          <span className="text-[10px] text-purple-200 bg-purple-500/25 border border-purple-400/40 px-2 py-0.5 rounded-md">
+                            Default
+                          </span>
+                        )}
+                        {keyCheck === 'verified' && (
+                          <span className="text-[10px] text-cyan-200 bg-cyan-500/15 border border-cyan-400/30 px-2 py-0.5 rounded-md">
+                            Verified
+                          </span>
+                        )}
                       </div>
 
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex items-center gap-2 shrink-0">
+                        {isConfigured && (
+                          <button
+                            type="button"
+                            onClick={() => handleValidateProviderKey(prov.id)}
+                            disabled={isValidatingThis}
+                            className="text-[11px] text-cyan-300 hover:text-cyan-200 underline cursor-pointer disabled:opacity-50"
+                          >
+                            {isValidatingThis ? 'Checking…' : 'Verify'}
+                          </button>
+                        )}
+                        {isConfigured && !configuredKey.isDefault && (
+                          <button
+                            type="button"
+                            onClick={() => handleSetDefaultProvider(prov.id)}
+                            disabled={isDefaultingThis}
+                            className="text-[11px] text-slate-300 hover:text-white underline cursor-pointer disabled:opacity-50"
+                          >
+                            {isDefaultingThis ? 'Setting…' : 'Set Default'}
+                          </button>
+                        )}
                         {isConfigured && (
                           <button
                             type="button"

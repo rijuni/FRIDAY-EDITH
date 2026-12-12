@@ -805,6 +805,17 @@ export function FridayDashboard() {
                               Simulated Provider Output
                             </div>
                           )}
+                          {msg.role === 'assistant' && !msg.isMock && (msg.usage || msg.fallbackFrom || msg.modelUsed) && (
+                            <div className="mt-2 pt-1.5 border-t border-white/10 flex flex-wrap items-center gap-2 text-[10px] font-mono text-slate-400">
+                              {msg.modelUsed && <span>{msg.modelUsed}</span>}
+                              {msg.usage?.totalTokens !== undefined && (
+                                <span className="text-purple-300/80">· {msg.usage.totalTokens} tokens</span>
+                              )}
+                              {msg.fallbackFrom && (
+                                <span className="text-amber-300/80">· failover from {msg.fallbackFrom}</span>
+                              )}
+                            </div>
+                          )}
                         </div>
                       </div>
                     ))}

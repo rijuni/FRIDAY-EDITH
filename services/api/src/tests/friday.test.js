@@ -360,3 +360,125 @@ test('F.R.I.D.A.Y. API: Conversation CRUD, ownership isolation, SSE proxy auth, 
     server.close();
   }
 });
+
+test('F.R.I.D.A.Y. API: Token usage tracking, auth failure strictness, and graceful real-provider failover', async () => {
+  const server = app.listen(0);
+  const port = server.address().port;
+  const baseUrl = `http://localhost:${port}/v1/friday`;
+
+  const observedModels = [];
+  const fakeUpstream = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      if (req.url === '/v1/chat/models') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          status: 'success',
+          data: {
+            provider_mode: 'auto',
+            models: [
+              { id: 'gpt-4o', label: 'OpenAI · GPT-4o', provider: 'openai', is_default_for_provider: true },
+              { id: 'claude-sonnet-4-6', label: 'Anthropic · Claude Sonnet 4.6', provider: 'anthropic', is_default_for_provider: true }
+            ]
+          }
+        }));
+        return;
+      }
+
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+      observedModels.push(body.model);
+
+      if (body.model === 'gpt-4o' && body.messages.at(-1).content.includes('TRIGGER_AUTH_FAIL')) {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        res.write('event: error\ndata: {"event":"error","errorCode":"PROVIDER_AUTH_FAILED","message":"Invalid API key"}\n\n');
+        res.end();
+        return;
+      }
+
+      if (body.model === 'gpt-4o' && body.messages.at(-1).content.includes('TRIGGER_FAILOVER')) {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        res.write('event: error\ndata: {"event":"error","errorCode":"PROVIDER_UNAVAILABLE","message":"Primary unreachable"}\n\n');
+        res.end();
+        return;
+      }
+
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.write(`event: chunk\ndata: {"event":"chunk","text":"Real answer from ${body.model}","metadata":{"is_mock":false,"provider":"${body.model}"}}\n\n`);
+      res.write(`event: done\ndata: {"event":"done","text":"","metadata":{"is_mock":false,"provider":"${body.model}","prompt_tokens":15,"completion_tokens":8,"total_tokens":23}}\n\n`);
+      res.end();
+    });
+  });
+
+  await new Promise((resolve) => fakeUpstream.listen(0, '127.0.0.1', resolve));
+  const aiPort = fakeUpstream.address().port;
+  const previousAiUrl = process.env.FRIDAY_AI_SERVICE_URL;
+  process.env.FRIDAY_AI_SERVICE_URL = `http://127.0.0.1:${aiPort}`;
+
+  let ownerId = null;
+  try {
+    const owner = await authService.register({
+      email: `provider_failover_${Date.now()}@friday.corp`,
+      password: 'FridayTestSecret123!',
+      name: 'Provider Owner'
+    });
+    ownerId = owner.user.id;
+    const token = owner.tokens.accessToken;
+
+    const convRes = await fetch(`${baseUrl}/conversations`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ modelPreference: 'gpt-4o' })
+    });
+    const convId = (await convRes.json()).data.conversation.id;
+
+    // 1. Token usage persisted on real response
+    const okMsgRes = await fetch(`${baseUrl}/conversations/${convId}/messages`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ content: 'Normal real query', model: 'gpt-4o' })
+    });
+    assert.equal(okMsgRes.status, 200);
+    await okMsgRes.text();
+
+    // 2. Auth failure NEVER falls back to failover provider or mock
+    const authFailRes = await fetch(`${baseUrl}/conversations/${convId}/messages`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ content: 'TRIGGER_AUTH_FAIL', model: 'gpt-4o' })
+    });
+    assert.equal(authFailRes.status, 401);
+    const authFailBody = await authFailRes.json();
+    assert.equal(authFailBody.errorCode, 'PROVIDER_AUTH_FAILED');
+
+    // 3. Transient outage triggers graceful failover to alternate real provider (claude-sonnet-4-6)
+    const failoverRes = await fetch(`${baseUrl}/conversations/${convId}/messages`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ content: 'TRIGGER_FAILOVER', model: 'gpt-4o' })
+    });
+    assert.equal(failoverRes.status, 200);
+    const failoverBody = await failoverRes.text();
+    assert.ok(failoverBody.includes('Real answer from claude-sonnet-4-6'));
+    assert.ok(failoverBody.includes('"fallback_from":"gpt-4o"'));
+
+    const convData = await (await fetch(`${baseUrl}/conversations/${convId}`, {
+      headers: { Authorization: `Bearer ${token}` }
+    })).json();
+    const assistantMsgs = convData.data.conversation.messages.filter((m) => m.role === 'assistant');
+    assert.equal(assistantMsgs.length, 2);
+    const meta1 = JSON.parse(assistantMsgs[0].metadata);
+    assert.equal(meta1.total_tokens, 23);
+    assert.equal(meta1.is_mock, false);
+    const meta2 = JSON.parse(assistantMsgs[1].metadata);
+    assert.equal(meta2.fallback_from, 'gpt-4o');
+    assert.equal(meta2.fallback_provider, 'anthropic');
+    assert.deepEqual(observedModels, ['gpt-4o', 'gpt-4o', 'gpt-4o', 'claude-sonnet-4-6']);
+  } finally {
+    if (previousAiUrl === undefined) delete process.env.FRIDAY_AI_SERVICE_URL;
+    else process.env.FRIDAY_AI_SERVICE_URL = previousAiUrl;
+    if (ownerId) await prisma.user.deleteMany({ where: { id: ownerId } });
+    fakeUpstream.close();
+    server.close();
+  }
+});

@@ -87,8 +87,24 @@ const deleteProviderKeySchema = {
   })
 };
 
+const validateProviderKeySchema = {
+  body: z
+    .object({
+      provider: z.enum(['anthropic', 'gemini', 'openai', 'custom']),
+      apiKey: z.string().trim().min(8).max(500).optional()
+    })
+    .strict()
+};
+
 authRouter.get('/provider-keys', authenticate, providerKeyController.listKeys);
 authRouter.post('/provider-keys', authenticate, validate(setProviderKeySchema), providerKeyController.setKey);
+authRouter.post('/provider-keys/validate', authenticate, validate(validateProviderKeySchema), providerKeyController.validateKey);
+authRouter.patch(
+  '/provider-keys/:provider/default',
+  authenticate,
+  validate(deleteProviderKeySchema),
+  providerKeyController.setDefault
+);
 authRouter.delete(
   '/provider-keys/:provider',
   authenticate,

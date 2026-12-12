@@ -48,6 +48,33 @@ class ProviderTimeoutException(FridayAIException):
         )
 
 
+class ProviderAuthenticationException(FridayAIException):
+    def __init__(self, provider: str):
+        super().__init__(
+            message=f"Authentication failed for provider '{provider}'. Verify your API key is valid and not expired.",
+            status_code=401,
+            error_code="PROVIDER_AUTH_FAILED"
+        )
+
+
+class ProviderRateLimitException(FridayAIException):
+    def __init__(self, provider: str):
+        super().__init__(
+            message=f"Rate limit or quota exceeded for provider '{provider}'. Try again shortly or switch providers.",
+            status_code=429,
+            error_code="PROVIDER_RATE_LIMITED"
+        )
+
+
+class ProviderModelException(FridayAIException):
+    def __init__(self, provider: str, model_id: str):
+        super().__init__(
+            message=f"Model '{model_id}' is unsupported or unavailable on provider '{provider}'.",
+            status_code=400,
+            error_code="PROVIDER_MODEL_UNSUPPORTED"
+        )
+
+
 class ContextLimitExceededException(FridayAIException):
     def __init__(self, tokens: int, limit: int):
         super().__init__(

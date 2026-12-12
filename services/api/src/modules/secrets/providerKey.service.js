@@ -1,3 +1,4 @@
+import { config } from '../../config/index.js';
 import { prisma } from '../../repositories/prisma.js';
 import { encryptSecret, decryptSecret, maskSecret } from '../../security/crypto.js';
 import { auditService } from '../audit/audit.service.js';
@@ -188,6 +189,142 @@ export class ProviderKeyService {
     });
 
     return { success: true, provider: normalizedProvider };
+  }
+
+  /**
+   * Marks an already-stored vaulted key as the user's default provider.
+   */
+  async setDefaultProvider({ userId, provider, ip = null }) {
+    if (!userId || !provider) {
+      const err = new Error('User ID and provider are required');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const normalizedProvider = String(provider).trim().toLowerCase();
+    const existing = await prisma.providerKey.findUnique({
+      where: {
+        userId_provider: {
+          userId,
+          provider: normalizedProvider
+        }
+      }
+    });
+
+    if (!existing) {
+      const err = new Error(`Provider key for ${normalizedProvider} not found`);
+      err.statusCode = 404;
+      throw err;
+    }
+
+    const updated = await prisma.$transaction(async (tx) => {
+      await tx.providerKey.updateMany({
+        where: { userId },
+        data: { isDefault: false }
+      });
+
+      return tx.providerKey.update({
+        where: {
+          userId_provider: {
+            userId,
+            provider: normalizedProvider
+          }
+        },
+        data: { isDefault: true }
+      });
+    });
+
+    await auditService.logEvent({
+      action: 'PROVIDER_DEFAULT_UPDATED',
+      userId,
+      resourceType: 'PROVIDER_KEY',
+      resourceId: normalizedProvider,
+      details: { provider: normalizedProvider, isDefault: true },
+      ip
+    });
+
+    return {
+      id: updated.id,
+      provider: updated.provider,
+      isDefault: updated.isDefault,
+      createdAt: updated.createdAt
+    };
+  }
+
+  /**
+   * Validates either a freshly submitted API key or the user's stored vaulted key
+   * against the upstream provider via the private Friday AI gateway.
+   * Never returns or logs raw secrets.
+   */
+  async validateProviderCredential({ userId, provider, apiKey = null, ip = null }) {
+    const normalizedProvider = String(provider || '').trim().toLowerCase();
+    if (!SUPPORTED_PROVIDERS.includes(normalizedProvider)) {
+      const err = new Error(`Unsupported provider: ${provider}`);
+      err.statusCode = 400;
+      throw err;
+    }
+
+    let keyToValidate = apiKey ? String(apiKey).trim() : null;
+    if (!keyToValidate && userId) {
+      const resolved = await this.resolveActiveKey({ userId, provider: normalizedProvider });
+      keyToValidate = resolved.key;
+    }
+
+    if (!keyToValidate) {
+      return {
+        valid: false,
+        provider: normalizedProvider,
+        errorCode: 'PROVIDER_NOT_CONFIGURED',
+        message: `No API key configured for ${normalizedProvider}.`
+      };
+    }
+
+    const aiUrl = process.env.FRIDAY_AI_SERVICE_URL || config.FRIDAY_AI_SERVICE_URL;
+    let validation;
+    try {
+      const resp = await fetch(`${aiUrl}/v1/chat/validate-key`, {
+        method: 'POST',
+        signal: AbortSignal.timeout(Math.min(config.AI_REQUEST_TIMEOUT_MS, 15000)),
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Internal-Service-Token': config.INTERNAL_SERVICE_SECRET,
+          'X-User-Id': userId || 'system'
+        },
+        body: JSON.stringify({ provider: normalizedProvider, api_key: keyToValidate })
+      });
+      const payload = await resp.json().catch(() => null);
+      validation = payload?.data || {
+        valid: false,
+        provider: normalizedProvider,
+        errorCode: 'AI_UPSTREAM_ERROR',
+        message: 'Unable to validate credentials with AI service.'
+      };
+    } catch {
+      validation = {
+        valid: false,
+        provider: normalizedProvider,
+        errorCode: 'AI_SERVICE_UNAVAILABLE',
+        message: 'F.R.I.D.A.Y. AI service is unreachable for credential verification.'
+      };
+    }
+
+    if (userId) {
+      await auditService.logEvent({
+        action: 'PROVIDER_KEY_VALIDATED',
+        userId,
+        resourceType: 'PROVIDER_KEY',
+        resourceId: normalizedProvider,
+        status: validation.valid ? 'SUCCESS' : 'FAILURE',
+        details: {
+          provider: normalizedProvider,
+          valid: Boolean(validation.valid),
+          errorCode: validation.errorCode || null
+        },
+        ip
+      });
+    }
+
+    return validation;
   }
 
   /**

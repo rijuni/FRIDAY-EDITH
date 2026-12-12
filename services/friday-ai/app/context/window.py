@@ -19,7 +19,7 @@ class ContextWindowManager:
         self,
         messages: List[Dict[str, str]],
         system_prompt: str = "",
-        max_budget: int = 16000
+        max_budget: int = 64000
     ) -> List[Dict[str, str]]:
         """
         Validates message roles and ensures total context remains within token budget.

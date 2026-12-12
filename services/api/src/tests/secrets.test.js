@@ -362,11 +362,33 @@ test('Acceptance 6-02: Vault-only model discovery marks models available (config
     assert.ok(modelsBody?.data?.models, 'Models array must be returned');
 
     // 4. Verify that claude model is marked isAvailable: true and configuredBy: 'user_vault'
-    const claudeModel = modelsBody.data.models.find((m) => m.id === 'claude-3-7-sonnet');
-    assert.ok(claudeModel, 'Claude 3.7 model must be present');
+    const claudeModel = modelsBody.data.models.find((m) => m.id === 'claude-sonnet-4-6');
+    assert.ok(claudeModel, 'Claude Sonnet 4.6 model must be present');
     assert.equal(claudeModel.isAvailable, true, 'Claude model must be marked available for user with vaulted key');
     assert.equal(claudeModel.configuredBy, 'user_vault', 'Claude model configuredBy must be user_vault');
+    assert.equal(modelsBody.data.default_provider, 'anthropic', 'default_provider should honor vaulted isDefault');
     assert.ok(modelsBody.data.user_configured_providers.includes('anthropic'), 'user_configured_providers must include anthropic');
+
+    // 5. Save OpenAI key (non-default) and promote it to default via PATCH /provider-keys/:provider/default
+    const saveOpenAiRes = await fetch(`${baseUrl}/auth/provider-keys`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        provider: 'openai',
+        apiKey: 'sk-proj-vault-default-test-key-7777',
+        isDefault: false
+      })
+    });
+    assert.equal(saveOpenAiRes.status, 201);
+
+    const setDefaultRes = await fetch(`${baseUrl}/auth/provider-keys/openai/default`, {
+      method: 'PATCH',
+      headers: authHeaders
+    });
+    assert.equal(setDefaultRes.status, 200);
+    const modelsAfterDefault = await (await fetch(`${baseUrl}/friday/models`, { method: 'GET', headers: authHeaders })).json();
+    assert.equal(modelsAfterDefault.data.default_provider, 'openai');
+    assert.equal(modelsAfterDefault.data.default_model, 'gpt-4o');
   } finally {
     server.close();
     if (userId) {
