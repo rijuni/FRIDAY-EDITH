@@ -487,6 +487,14 @@ export async function clarifyAndReplanTask({
   const needsClarification = Boolean(plan.needs_clarification);
 
   const updated = await prisma.$transaction(async (tx) => {
+    await tx.toolApproval.updateMany({
+      where: { taskId: existing.id, status: 'PENDING' },
+      data: {
+        status: 'DENIED',
+        decisionReason: 'Task replanned via clarification; stale approval invalidated',
+        resolvedAt: new Date()
+      }
+    });
     await tx.agentTaskStep.deleteMany({ where: { taskId: existing.id } });
     for (let idx = 0; idx < steps.length; idx += 1) {
       const s = steps[idx];
@@ -711,13 +719,17 @@ export async function executeTask({ user, taskId, model = null, requestId = '', 
     const resolvedParams = resolveParamTemplates(rawParams, stepOutputsByKey);
 
     const nextAttempt = (step.attemptCount || 0) + 1;
-    const stepIdempotencyKey = step.idempotencyKey || `task:${task.id}:step:${step.stepKey}:a${nextAttempt}`;
+    const effectiveApprovalId = step.status === 'FAILED' ? null : (step.approvalId || null);
+    const stepIdempotencyKey = step.status === 'FAILED'
+      ? `task:${task.id}:step:${step.stepKey}:retry:${nextAttempt}:${crypto.randomBytes(4).toString('hex')}`
+      : (step.idempotencyKey || `task:${task.id}:step:${step.stepKey}:a${nextAttempt}`);
 
     await prisma.agentTaskStep.update({
       where: { id: step.id },
       data: {
         status: 'RUNNING',
         attemptCount: nextAttempt,
+        approvalId: effectiveApprovalId,
         idempotencyKey: stepIdempotencyKey,
         startedAt: step.startedAt || new Date(),
         errorMessage: null
@@ -752,7 +764,7 @@ export async function executeTask({ user, taskId, model = null, requestId = '', 
           taskId: task.id,
           taskStepId: step.id,
           idempotencyKey: stepIdempotencyKey,
-          approvalId: step.approvalId || null,
+          approvalId: effectiveApprovalId,
           maxReadRetries: registeredTool.riskTier === 'READ_ONLY' ? Math.max(0, (step.maxAttempts || 2) - 1) : 0
         });
 
@@ -788,6 +800,15 @@ export async function executeTask({ user, taskId, model = null, requestId = '', 
             include: { steps: { orderBy: { stepOrder: 'asc' } } }
           });
           return serializeTask(awaitingSnapshot);
+        }
+
+        if (execOutcome.status !== 'COMPLETED') {
+          const replayErr = new Error(
+            execOutcome.error || `Tool invocation did not complete (status: ${execOutcome.status}).`
+          );
+          replayErr.statusCode = execOutcome.status === 'DENIED' ? 403 : 502;
+          replayErr.errorCode = execOutcome.status === 'DENIED' ? 'APPROVAL_NOT_GRANTED' : 'TOOL_EXECUTION_FAILED';
+          throw replayErr;
         }
 
         stepResultPayload = execOutcome.result;

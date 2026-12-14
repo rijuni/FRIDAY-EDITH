@@ -129,8 +129,19 @@ test('Phase 3 Tool Registry & Policy Gateway: 3-tier classification, strict sche
       code: 'code_policy',
       redirectUri: 'https://app.friday-edith.internal/cb',
       codeVerifier: auth.codeVerifier,
-      exchangeTokenFn: async () => ({ accessToken: 'tok_policy', scopes: ['write'] })
+      exchangeTokenFn: async () => ({ accessToken: 'tok_policy', scopes: ['write', 'gmail:write'] })
     });
+
+    await assert.rejects(
+      () =>
+        evaluateToolPolicy({
+          user,
+          toolId: 'gmail_send_message',
+          connectionId: conn.id,
+          params: { to: 'a@stark.corp', subject: 'Hi', body: 'Hello', extraInjected: 'nope' }
+        }),
+      (err) => err.errorCode === 'INVALID_TOOL_PARAMETER'
+    );
 
     const params = { target: 'docs/policy', content: 'Approve budget' };
     const req1 = await invokeTool({
@@ -593,8 +604,67 @@ test('Phase 3 Agent Orchestrator End-to-End: Clarification, DAG, Mocked Gmail Wo
     assert.equal(failTask.steps[0].output.data.result, 1500);
     assert.equal(failTask.steps[1].status, 'COMPLETED');
 
-    // 8. Rejecting a sensitive step cancels the task safely without side effects
+    // 7b. P1 regression: stale FAILED invocation replay cannot mark a PENDING step COMPLETED
+    const replayFailedKey = `failed_replay_${Date.now()}`;
+    await prisma.toolInvocation.create({
+      data: {
+        userId: userAId,
+        toolId: 'calculator',
+        status: 'FAILED',
+        idempotencyKey: replayFailedKey,
+        errorMessage: 'Simulated prior failure'
+      }
+    });
+    await prisma.agentTaskStep.update({
+      where: { id: failTask.steps[0].id },
+      data: { status: 'PENDING', idempotencyKey: replayFailedKey }
+    });
+    await prisma.agentTask.update({
+      where: { id: failTask.id },
+      data: { status: 'PENDING', errorMessage: null }
+    });
+    const replayExecRes = await fetch(`${baseUrl}/friday/tasks/${failTask.id}/execute`, {
+      method: 'POST',
+      headers: userA.headers,
+      body: JSON.stringify({})
+    });
+    assert.equal(replayExecRes.status, 200);
+    const replayExecTask = (await replayExecRes.json()).data.task;
+    assert.equal(replayExecTask.status, 'FAILED');
+    assert.equal(replayExecTask.steps[0].status, 'FAILED');
+    assert.ok(replayExecTask.steps[0].errorMessage.includes('Simulated prior failure'));
+
+    // Resetting step[0] via executeTask when step is FAILED rotates key and recovers safely
+    const recoverExecRes = await fetch(`${baseUrl}/friday/tasks/${failTask.id}/execute`, {
+      method: 'POST',
+      headers: userA.headers,
+      body: JSON.stringify({})
+    });
+    assert.equal(recoverExecRes.status, 200);
+    const recoveredTask = (await recoverExecRes.json()).data.task;
+    assert.equal(recoveredTask.status, 'COMPLETED');
+    assert.equal(recoveredTask.steps[0].status, 'COMPLETED');
+
+    // 8. Rejecting a sensitive step cancels the task safely without side effects, and /clarify invalidates stale PENDING approvals
     aiMode = 'reject_workflow';
+    const clarifyReplanCreate = await fetch(`${baseUrl}/friday/tasks`, {
+      method: 'POST',
+      headers: userA.headers,
+      body: JSON.stringify({ objective: 'Send status update before clarifying', autoExecute: true })
+    });
+    const clarifyReplanTask = (await clarifyReplanCreate.json()).data.task;
+    assert.equal(clarifyReplanTask.status, 'AWAITING_APPROVAL');
+    const oldPendingApprovalId = clarifyReplanTask.steps[0].approvalId;
+    assert.ok(oldPendingApprovalId);
+
+    const replanClarifyRes = await fetch(`${baseUrl}/friday/tasks/${clarifyReplanTask.id}/clarify`, {
+      method: 'POST',
+      headers: userA.headers,
+      body: JSON.stringify({ answers: { subject: 'Updated status' }, autoExecute: false })
+    });
+    assert.equal(replanClarifyRes.status, 200);
+    const oldApprovalRow = await prisma.toolApproval.findUnique({ where: { id: oldPendingApprovalId } });
+    assert.equal(oldApprovalRow.status, 'DENIED');
     const rejCreate = await fetch(`${baseUrl}/friday/tasks`, {
       method: 'POST',
       headers: userA.headers,

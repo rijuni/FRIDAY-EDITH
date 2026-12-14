@@ -248,6 +248,7 @@ registerTool({
   parametersSchema: {
     type: 'object',
     required: ['query'],
+    additionalProperties: false,
     properties: {
       query: { type: 'string', minLength: 1, maxLength: 200 },
       maxResults: { type: 'number', minimum: 1, maximum: 25 }
@@ -272,6 +273,7 @@ registerTool({
   parametersSchema: {
     type: 'object',
     required: ['messageId'],
+    additionalProperties: false,
     properties: {
       messageId: { type: 'string', minLength: 1, maxLength: 100 }
     }
@@ -295,6 +297,7 @@ registerTool({
   parametersSchema: {
     type: 'object',
     required: ['to', 'subject', 'body'],
+    additionalProperties: false,
     properties: {
       to: { type: 'string', minLength: 3, maxLength: 254 },
       subject: { type: 'string', minLength: 1, maxLength: 200 },
@@ -322,6 +325,7 @@ registerTool({
   parametersSchema: {
     type: 'object',
     required: ['to', 'subject', 'body'],
+    additionalProperties: false,
     properties: {
       to: { type: 'string', minLength: 3, maxLength: 254 },
       subject: { type: 'string', minLength: 1, maxLength: 200 },
@@ -347,6 +351,7 @@ registerTool({
   requiredScopes: ['calendar:read'],
   parametersSchema: {
     type: 'object',
+    additionalProperties: false,
     properties: {
       timeMin: { type: 'string', maxLength: 50 },
       timeMax: { type: 'string', maxLength: 50 },
@@ -373,6 +378,7 @@ registerTool({
   parametersSchema: {
     type: 'object',
     required: ['timeMin', 'timeMax'],
+    additionalProperties: false,
     properties: {
       timeMin: { type: 'string', minLength: 1, maxLength: 50 },
       timeMax: { type: 'string', minLength: 1, maxLength: 50 }
@@ -398,6 +404,7 @@ registerTool({
   parametersSchema: {
     type: 'object',
     required: ['summary', 'start', 'end'],
+    additionalProperties: false,
     properties: {
       summary: { type: 'string', minLength: 1, maxLength: 200 },
       start: { type: 'string', minLength: 1, maxLength: 50 },
@@ -427,6 +434,7 @@ registerTool({
   requiredScopes: ['drive:read'],
   parametersSchema: {
     type: 'object',
+    additionalProperties: false,
     properties: {
       query: { type: 'string', maxLength: 200 },
       maxResults: { type: 'number', minimum: 1, maximum: 30 }
@@ -451,6 +459,7 @@ registerTool({
   parametersSchema: {
     type: 'object',
     required: ['fileId'],
+    additionalProperties: false,
     properties: {
       fileId: { type: 'string', minLength: 1, maxLength: 100 }
     }
