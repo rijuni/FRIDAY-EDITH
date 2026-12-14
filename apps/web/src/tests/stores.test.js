@@ -2,6 +2,7 @@ import { describe, it, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { useAuthStore } from '../stores/authStore.js';
 import { useFridayStore } from '../stores/fridayStore.js';
+import { useVoiceStore } from '../stores/voiceStore.js';
 
 function createSseStream(chunks) {
   const encoder = new TextEncoder();
@@ -335,6 +336,75 @@ describe('Frontend Zustand stores (authStore & fridayStore)', () => {
       assert.equal(cancelled.status, 'CANCELLED');
 
       assert.ok(requests.some((r) => r.url.endsWith('/friday/tasks/task-1/steps/step-2/approve') && r.body.reason === 'Looks accurate'));
+    } finally {
+      globalThis.fetch = prevFetch;
+    }
+  });
+
+  it('useVoiceStore manages voice settings, session turn states, and logout reset cleanly', async () => {
+    useVoiceStore.getState().resetVoiceStore();
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = async (url, options = {}) => {
+      if (url.endsWith('/friday/voice/settings') && (!options.method || options.method === 'GET')) {
+        return {
+          ok: true,
+          json: async () => ({
+            status: 'success',
+            data: { settings: { languageMode: 'en', speakingSpeed: 1.0, wakeWordEnabled: false } }
+          })
+        };
+      }
+      if (url.endsWith('/friday/voice/settings') && options.method === 'PATCH') {
+        const body = JSON.parse(options.body);
+        return {
+          ok: true,
+          json: async () => ({
+            status: 'success',
+            data: { settings: { languageMode: 'hi', speakingSpeed: 1.2, wakeWordEnabled: true, ...body } }
+          })
+        };
+      }
+      return { ok: true, json: async () => ({ status: 'success', data: {} }) };
+    };
+
+    try {
+      const initial = await useVoiceStore.getState().fetchVoiceSettings();
+      assert.equal(initial.languageMode, 'en');
+
+      const updated = await useVoiceStore.getState().updateVoiceSettings({ languageMode: 'hi', wakeWordEnabled: true });
+      assert.equal(updated.languageMode, 'hi');
+      assert.equal(useVoiceStore.getState().voiceSettings.wakeWordEnabled, true);
+
+      let mockWs;
+      await useVoiceStore.getState().connectVoiceSession({
+        conversationId: 'conv-1',
+        createSocket: () => {
+          mockWs = {
+            readyState: 1,
+            sent: [],
+            listeners: {},
+            addEventListener(ev, fn) { (this.listeners[ev] ||= []).push(fn); },
+            emit(ev, p) { (this.listeners[ev] || []).forEach((fn) => fn(p)); },
+            send(s) { this.sent.push(JSON.parse(s)); },
+            close() { this.readyState = 3; }
+          };
+          return mockWs;
+        }
+      });
+
+      mockWs.emit('message', { data: JSON.stringify({ type: 'session.ready', sessionId: 'vs-store-1' }) });
+      assert.equal(useVoiceStore.getState().isConnected, true);
+
+      const turnId = useVoiceStore.getState().startVoiceTurn({ activationMode: 'ptt' });
+      assert.equal(turnId, 1);
+      assert.equal(useVoiceStore.getState().voiceState, 'LISTENING');
+
+      useVoiceStore.getState().interruptVoice();
+      assert.equal(useVoiceStore.getState().voiceState, 'INTERRUPTED');
+
+      await useAuthStore.getState().logout();
+      assert.equal(useVoiceStore.getState().isConnected, false);
+      assert.equal(useVoiceStore.getState().voiceState, 'IDLE');
     } finally {
       globalThis.fetch = prevFetch;
     }

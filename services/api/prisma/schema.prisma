@@ -34,6 +34,7 @@ model User {
   integrationStates IntegrationState[]
   toolInvocations ToolInvocation[]
   tasks          AgentTask[]
+  voiceSetting   UserVoiceSetting?
 
   @@index([email])
 }
@@ -371,4 +372,23 @@ model AgentTaskStep {
   @@unique([taskId, stepKey])
   @@index([taskId, stepOrder])
   @@index([taskId, status])
+}
+
+model UserVoiceSetting {
+  id                      String   @id @default(cuid())
+  userId                  String   @unique
+  languageMode            String   @default("auto") // auto, en, hi
+  sttProvider             String   @default("deepgram")
+  ttsProvider             String   @default("elevenlabs")
+  voiceId                 String?
+  speakingSpeed           Float    @default(1.0)
+  wakeWordEnabled         Boolean  @default(false)
+  wakeWordSensitivity     Float    @default(0.5)
+  pttMode                 String   @default("hold") // hold, toggle
+  preferredInputDeviceId  String?  @db.VarChar(255)
+  preferredOutputDeviceId String?  @db.VarChar(255)
+  createdAt               DateTime @default(now())
+  updatedAt               DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 }

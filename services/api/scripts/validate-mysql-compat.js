@@ -80,7 +80,8 @@ const EXPECTED_MODELS = new Set([
   'ToolInvocation',
   'ToolApproval',
   'AgentTask',
-  'AgentTaskStep'
+  'AgentTaskStep',
+  'UserVoiceSetting'
 ]);
 
 export function validateMySqlCompatibility() {

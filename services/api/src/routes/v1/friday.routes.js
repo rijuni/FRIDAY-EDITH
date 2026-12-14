@@ -5,6 +5,7 @@ import { authenticate } from '../../middleware/authenticate.js';
 import { chatLimiter } from '../../middleware/rateLimit.js';
 import * as fridayController from '../../controllers/friday.controller.js';
 import * as taskController from '../../controllers/task.controller.js';
+import { voiceRouter } from './voice.routes.js';
 import { prisma } from '../../repositories/prisma.js';
 import { logger } from '../../utils/logger.js';
 import { googleAdapter } from '../../modules/integrations/adapters/google.adapter.js';
@@ -419,5 +420,6 @@ fridayRouter.post('/tasks/:id/steps/:stepId/approve', chatLimiter, validate(step
 fridayRouter.post('/tasks/:id/steps/:stepId/reject', validate(stepDecisionSchema), taskController.rejectStepHandler);
 fridayRouter.post('/tasks/:id/steps/:stepId/retry', chatLimiter, validate(taskStepIdSchema), taskController.retryStepHandler);
 fridayRouter.patch('/tasks/:id/steps/:stepId', validate(modifyStepSchema), taskController.modifyStepHandler);
+fridayRouter.use('/voice', voiceRouter);
 
 

@@ -1,0 +1,92 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import { validate } from '../../middleware/validate.js';
+import { prisma } from '../../repositories/prisma.js';
+import {
+  getUserVoiceSettings,
+  getVoiceCapabilities,
+  upsertUserVoiceSettings
+} from '../../modules/voice/voiceConfig.service.js';
+
+export const voiceRouter = Router();
+
+const updateVoiceSettingsSchema = {
+  body: z.object({
+    languageMode: z.enum(['auto', 'en', 'hi']).optional(),
+    sttProvider: z.enum(['deepgram', 'azure', 'browser']).optional(),
+    ttsProvider: z.enum(['elevenlabs', 'azure', 'browser']).optional(),
+    voiceId: z.string().trim().min(1).max(120).nullable().optional(),
+    speakingSpeed: z.number().min(0.75).max(1.5).optional(),
+    wakeWordEnabled: z.boolean().optional(),
+    wakeWordSensitivity: z.number().min(0.1).max(0.95).optional(),
+    pttMode: z.enum(['hold', 'toggle']).optional(),
+    preferredInputDeviceId: z.string().trim().max(255).nullable().optional(),
+    preferredOutputDeviceId: z.string().trim().max(255).nullable().optional()
+  }).strict().refine((v) => Object.keys(v).length > 0, 'At least one voice setting must be provided')
+};
+
+const createVoiceSessionSchema = {
+  body: z.object({
+    conversationId: z.string().min(1).max(64).optional()
+  }).strict().optional()
+};
+
+voiceRouter.get('/settings', async (req, res, next) => {
+  try {
+    const settings = await getUserVoiceSettings(req.user.id);
+    res.status(200).json({ status: 'success', data: { settings } });
+  } catch (err) {
+    next(err);
+  }
+});
+
+voiceRouter.patch('/settings', validate(updateVoiceSettingsSchema), async (req, res, next) => {
+  try {
+    const settings = await upsertUserVoiceSettings({
+      userId: req.user.id,
+      updates: req.body,
+      ip: req.ip
+    });
+    res.status(200).json({ status: 'success', data: { settings } });
+  } catch (err) {
+    next(err);
+  }
+});
+
+voiceRouter.get('/capabilities', (req, res) => {
+  res.status(200).json({ status: 'success', data: { capabilities: getVoiceCapabilities() } });
+});
+
+voiceRouter.post('/session', validate(createVoiceSessionSchema), async (req, res, next) => {
+  try {
+    const conversationId = req.body?.conversationId || null;
+    if (conversationId) {
+      const conv = await prisma.conversation.findFirst({
+        where: { id: conversationId, userId: req.user.id },
+        select: { id: true }
+      });
+      if (!conv) {
+        return res.status(404).json({ status: 'fail', statusCode: 404, message: 'Conversation not found' });
+      }
+    }
+
+    const [settings, capabilities] = await Promise.all([
+      getUserVoiceSettings(req.user.id),
+      Promise.resolve(getVoiceCapabilities())
+    ]);
+
+    res.status(200).json({
+      status: 'success',
+      data: {
+        sessionTicket: {
+          wsPath: '/v1/friday/voice/ws',
+          conversationId,
+          settings,
+          capabilities
+        }
+      }
+    });
+  } catch (err) {
+    next(err);
+  }
+});
