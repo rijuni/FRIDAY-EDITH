@@ -425,7 +425,7 @@ test('Acceptance 6-08, 6-09, 6-10, 6-11: Disconnect, sanitization, approvals, an
       }
     );
   } finally {
-    await prisma.toolApproval.deleteMany({});
+    await prisma.toolApproval.deleteMany({ where: { invocation: { userId: user.id } } });
     await prisma.toolInvocation.deleteMany({ where: { userId: user.id } });
     await prisma.integrationConnection.deleteMany({ where: { userId: user.id } });
     await prisma.integrationState.deleteMany({ where: { userId: user.id } });
@@ -547,7 +547,7 @@ test('Acceptance 6-12: REST API endpoints for Integrations and Tools (/v1/integr
   } finally {
     server.close();
     if (userId) {
-      await prisma.toolApproval.deleteMany({});
+      await prisma.toolApproval.deleteMany({ where: { invocation: { userId } } });
       await prisma.toolInvocation.deleteMany({ where: { userId } });
       await prisma.integrationConnection.deleteMany({ where: { userId } });
       await prisma.integrationState.deleteMany({ where: { userId } });

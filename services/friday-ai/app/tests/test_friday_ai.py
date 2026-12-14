@@ -36,6 +36,7 @@ from app.providers.base import NormalizedChunk
 from app.providers.embeddings import EmbeddingRouter, embedding_router
 import app.providers.embeddings as embeddings_mod
 from app.memory.extractor import extract_rule_based_candidates
+from app.agent.planner import AgentPlanInvalidException, validate_and_normalize_plan
 from app.providers.http_providers import AnthropicProvider, GeminiProvider, OpenAIProvider
 import app.providers.http_providers as http_providers
 import asyncio
@@ -847,6 +848,173 @@ def test_memory_extraction_noise_filtering_and_classification():
     assert inferred["requires_approval"] is True
 
 
+def test_agent_plan_validation_dag_and_risk_override():
+    catalog = [
+        {"id": "gmail_search_messages", "riskTier": "READ_ONLY"},
+        {"id": "gmail_send_message", "riskTier": "SENSITIVE"},
+        {"id": "report_format", "riskTier": "READ_ONLY"},
+    ]
+
+    # Model tries to downgrade sensitive tool to READ_ONLY -> backend enforces authoritative tier
+    normalized = validate_and_normalize_plan(
+        {
+            "goal_summary": "Search emails then send update",
+            "needs_clarification": False,
+            "steps": [
+                {
+                    "step_key": "step_send",
+                    "title": "Send follow up email",
+                    "step_type": "TOOL",
+                    "tool_id": "gmail_send_message",
+                    "params": {"to": "a@example.com", "subject": "Hi", "body": "Body"},
+                    "depends_on": ["step_search"],
+                    "risk_tier": "READ_ONLY",
+                    "requires_approval": False,
+                    "retryable": True,
+                },
+                {
+                    "step_key": "step_search",
+                    "title": "Search inbox",
+                    "step_type": "TOOL",
+                    "tool_id": "gmail_search_messages",
+                    "params": {"query": "roadmap"},
+                    "depends_on": [],
+                },
+            ],
+        },
+        catalog,
+    )
+    assert [s.step_key for s in normalized.steps] == ["step_search", "step_send"]
+    send_step = normalized.steps[1]
+    assert send_step.risk_tier == "SENSITIVE"
+    assert send_step.requires_approval is True
+    assert send_step.retryable is False
+
+    # Reject unknown tool
+    try:
+        validate_and_normalize_plan(
+            {
+                "goal_summary": "Run shell",
+                "steps": [
+                    {
+                        "step_key": "bad_step",
+                        "title": "Execute shell",
+                        "step_type": "TOOL",
+                        "tool_id": "arbitrary_shell_exec",
+                        "params": {},
+                    }
+                ],
+            },
+            catalog,
+        )
+        assert False, "Unregistered tool should raise AgentPlanInvalidException"
+    except AgentPlanInvalidException as exc:
+        assert exc.error_code == "AGENT_PLAN_INVALID"
+
+    # Reject cyclic dependency
+    try:
+        validate_and_normalize_plan(
+            {
+                "goal_summary": "Cycle check",
+                "steps": [
+                    {
+                        "step_key": "step_a",
+                        "title": "Step A",
+                        "step_type": "TOOL",
+                        "tool_id": "gmail_search_messages",
+                        "params": {"query": "x"},
+                        "depends_on": ["step_b"],
+                    },
+                    {
+                        "step_key": "step_b",
+                        "title": "Step B",
+                        "step_type": "TOOL",
+                        "tool_id": "report_format",
+                        "params": {"title": "T", "summary": "S"},
+                        "depends_on": ["step_a"],
+                    },
+                ],
+            },
+            catalog,
+        )
+        assert False, "Cyclic dependency should raise AgentPlanInvalidException"
+    except AgentPlanInvalidException as exc:
+        assert "Cyclic" in exc.message
+
+
+def test_agent_plan_and_synthesize_endpoints_and_clarification():
+    catalog = [
+        {"id": "gmail_search_messages", "riskTier": "READ_ONLY"},
+        {"id": "gmail_send_message", "riskTier": "SENSITIVE"},
+        {"id": "rag_search", "riskTier": "READ_ONLY"},
+        {"id": "report_format", "riskTier": "READ_ONLY"},
+    ]
+
+    # Missing recipient triggers clarification
+    clarify_res = client.post(
+        "/v1/agent/plan",
+        json={
+            "objective": "Send email with the latest launch checklist",
+            "tool_catalog": catalog,
+        },
+        headers=INTERNAL_HEADERS,
+    )
+    assert clarify_res.status_code == 200
+    clarify_data = clarify_res.json()["data"]["plan"]
+    assert clarify_data["needs_clarification"] is True
+    assert len(clarify_data["clarification_questions"]) >= 1
+
+    # Clarified objective produces ordered multi-step plan
+    plan_res = client.post(
+        "/v1/agent/plan",
+        json={
+            "objective": "Search Gmail for invoices and prepare a summary",
+            "tool_catalog": catalog,
+        },
+        headers=INTERNAL_HEADERS,
+    )
+    assert plan_res.status_code == 200
+    plan_data = plan_res.json()["data"]["plan"]
+    assert plan_data["needs_clarification"] is False
+    assert [s["tool_id"] for s in plan_data["steps"]] == ["gmail_search_messages", "report_format"]
+    assert plan_data["steps"][1]["depends_on"] == [plan_data["steps"][0]["step_key"]]
+
+    # Grounded synthesis endpoint
+    synth_res = client.post(
+        "/v1/agent/synthesize",
+        json={
+            "objective": "Summarize invoice status",
+            "goal_summary": "Check Gmail and produce report",
+            "step_outputs": [
+                {"step_key": "search_emails", "tool_id": "gmail_search_messages", "status": "COMPLETED", "output": {"count": 2}}
+            ],
+        },
+        headers=INTERNAL_HEADERS,
+    )
+    assert synth_res.status_code == 200
+    synth_data = synth_res.json()["data"]
+    assert "summary" in synth_data
+    assert synth_data["is_mock"] is True
+
+
+def test_agent_plan_provider_failure_surfaces_error():
+    prev_provider = settings.FRIDAY_AI_PROVIDER
+    try:
+        settings.FRIDAY_AI_PROVIDER = "gemini"
+        res = client.post(
+            "/v1/agent/plan",
+            json={
+                "objective": "Search uploaded documents for security policy",
+                "tool_catalog": [{"id": "rag_search", "riskTier": "READ_ONLY"}],
+            },
+            headers=INTERNAL_HEADERS,
+        )
+        # Missing live Gemini credential must fail cleanly instead of returning silent mock plan
+        assert res.status_code >= 400
+    finally:
+        settings.FRIDAY_AI_PROVIDER = prev_provider
+
+
 if __name__ == "__main__":
     print("Running F.R.I.D.A.Y. AI Service Tests...")
     test_health_check()
@@ -871,6 +1039,9 @@ if __name__ == "__main__":
     test_embedding_provider_abstraction_and_chat_model_guard()
     test_multipage_pdf_chunking_and_rag_reranking_groundedness()
     test_memory_extraction_noise_filtering_and_classification()
-    print("All 23 F.R.I.D.A.Y. AI Python tests passed successfully.")
+    test_agent_plan_validation_dag_and_risk_override()
+    test_agent_plan_and_synthesize_endpoints_and_clarification()
+    test_agent_plan_provider_failure_surfaces_error()
+    print("All 25 F.R.I.D.A.Y. AI Python tests passed successfully.")
 
 

@@ -257,4 +257,86 @@ describe('Frontend Zustand stores (authStore & fridayStore)', () => {
       globalThis.fetch = prevFetch;
     }
   });
+
+  it('manages Phase 3 autonomous task planning, execution, approval, pause, retry, and cancel', async () => {
+    const prevFetch = globalThis.fetch;
+    const requests = [];
+    const baseTask = {
+      id: 'task-1',
+      objective: 'Summarize inbox and draft reply',
+      status: 'AWAITING_APPROVAL',
+      steps: [
+        { id: 'step-1', stepKey: 'search_inbox', title: 'Search inbox', status: 'COMPLETED', riskTier: 'READ_ONLY' },
+        { id: 'step-2', stepKey: 'draft_email', title: 'Draft reply', status: 'AWAITING_APPROVAL', riskTier: 'WRITE_REVERSIBLE', requiresApproval: true },
+      ],
+    };
+
+    globalThis.fetch = async (url, options = {}) => {
+      requests.push({ url, method: options.method || 'GET', body: options.body ? JSON.parse(options.body) : null });
+      if (url.endsWith('/friday/tasks') && options.method === 'POST') {
+        return { ok: true, json: async () => ({ status: 'success', data: { task: baseTask } }) };
+      }
+      if (url.endsWith('/friday/tasks/task-1/execute')) {
+        return { ok: true, json: async () => ({ status: 'success', data: { task: { ...baseTask, status: 'AWAITING_APPROVAL' } } }) };
+      }
+      if (url.endsWith('/friday/tasks/task-1/steps/step-2/approve')) {
+        return {
+          ok: true,
+          json: async () => ({
+            status: 'success',
+            data: {
+              task: {
+                ...baseTask,
+                status: 'COMPLETED',
+                finalResult: { answer: 'Draft prepared safely.' },
+                steps: [
+                  baseTask.steps[0],
+                  { ...baseTask.steps[1], status: 'COMPLETED', approvalStatus: 'APPROVED' },
+                ],
+              },
+            },
+          }),
+        };
+      }
+      if (url.endsWith('/friday/tasks/task-1/pause')) {
+        return { ok: true, json: async () => ({ status: 'success', data: { task: { ...baseTask, status: 'PAUSED' } } }) };
+      }
+      if (url.endsWith('/friday/tasks/task-1/steps/step-2/retry')) {
+        return { ok: true, json: async () => ({ status: 'success', data: { task: { ...baseTask, status: 'RUNNING' } } }) };
+      }
+      if (url.endsWith('/friday/tasks/task-1/cancel')) {
+        return { ok: true, json: async () => ({ status: 'success', data: { task: { ...baseTask, status: 'CANCELLED' } } }) };
+      }
+      return { ok: true, json: async () => ({ status: 'success', data: { tasks: [baseTask] } }) };
+    };
+
+    try {
+      const created = await useFridayStore.getState().createTask({
+        objective: 'Summarize inbox and draft reply',
+        autoExecute: false
+      });
+      assert.equal(created.id, 'task-1');
+      assert.equal(useFridayStore.getState().activeTask.id, 'task-1');
+
+      const executed = await useFridayStore.getState().executeTask('task-1');
+      assert.equal(executed.status, 'AWAITING_APPROVAL');
+
+      const approved = await useFridayStore.getState().approveTaskStep('task-1', 'step-2', 'Looks accurate');
+      assert.equal(approved.status, 'COMPLETED');
+      assert.equal(useFridayStore.getState().activeTask.finalResult.answer, 'Draft prepared safely.');
+
+      const paused = await useFridayStore.getState().pauseTask('task-1');
+      assert.equal(paused.status, 'PAUSED');
+
+      const retried = await useFridayStore.getState().retryTaskStep('task-1', 'step-2');
+      assert.equal(retried.status, 'RUNNING');
+
+      const cancelled = await useFridayStore.getState().cancelTask('task-1');
+      assert.equal(cancelled.status, 'CANCELLED');
+
+      assert.ok(requests.some((r) => r.url.endsWith('/friday/tasks/task-1/steps/step-2/approve') && r.body.reason === 'Looks accurate'));
+    } finally {
+      globalThis.fetch = prevFetch;
+    }
+  });
 });

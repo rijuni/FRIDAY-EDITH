@@ -60,7 +60,13 @@ const INITIAL_STATE = {
   error: null,
   lastFailedPrompt: null,
   activeAbortController: null,
-  selectionNonce: 0
+  selectionNonce: 0,
+  tasks: [],
+  activeTask: null,
+  isLoadingTasks: false,
+  isPlanningTask: false,
+  isExecutingTask: false,
+  taskError: null
 };
 
 export const useFridayStore = create((set, get) => ({
@@ -717,6 +723,216 @@ export const useFridayStore = create((set, get) => ({
     } catch (err) {
       set({ error: err?.message || 'Unable to edit this message.' });
       return false;
+    }
+  },
+
+  fetchTasks: async (status = null) => {
+    set({ isLoadingTasks: true, taskError: null });
+    try {
+      const qs = status ? `?status=${encodeURIComponent(status)}` : '';
+      const res = await apiFetch(`/v1/friday/tasks${qs}`);
+      const payload = await safeParseJson(res);
+      if (!res.ok) throw new Error(payload?.message || 'Unable to load agent tasks.');
+      const tasks = payload?.data?.tasks || [];
+      set((state) => ({
+        tasks,
+        isLoadingTasks: false,
+        activeTask: state.activeTask
+          ? tasks.find((t) => t.id === state.activeTask.id) || state.activeTask
+          : tasks[0] || null
+      }));
+      return true;
+    } catch (err) {
+      set({ isLoadingTasks: false, taskError: err?.message || 'Unable to load agent tasks.' });
+      return false;
+    }
+  },
+
+  selectTask: async (taskId) => {
+    if (!taskId) return null;
+    try {
+      const res = await apiFetch(`/v1/friday/tasks/${encodeURIComponent(taskId)}`);
+      const payload = await safeParseJson(res);
+      if (!res.ok || !payload?.data?.task) throw new Error(payload?.message || 'Unable to load task details.');
+      const task = payload.data.task;
+      set((state) => ({
+        activeTask: task,
+        tasks: [task, ...state.tasks.filter((t) => t.id !== task.id)],
+        taskError: null
+      }));
+      return task;
+    } catch (err) {
+      set({ taskError: err?.message || 'Unable to load task details.' });
+      return null;
+    }
+  },
+
+  createTask: async ({ objective, autoExecute = false, clarifications = null }) => {
+    set({ isPlanningTask: true, taskError: null });
+    try {
+      const res = await apiFetch('/v1/friday/tasks', {
+        method: 'POST',
+        body: JSON.stringify({
+          objective,
+          model: get().selectedModel,
+          conversationId: get().activeConversationId || undefined,
+          autoExecute,
+          ...(clarifications ? { clarifications } : {})
+        })
+      });
+      const payload = await safeParseJson(res);
+      if (!res.ok || !payload?.data?.task) throw new Error(payload?.message || 'Task planning failed.');
+      const task = payload.data.task;
+      set((state) => ({
+        activeTask: task,
+        tasks: [task, ...state.tasks.filter((t) => t.id !== task.id)],
+        isPlanningTask: false
+      }));
+      return task;
+    } catch (err) {
+      set({ isPlanningTask: false, taskError: err?.message || 'Task planning failed.' });
+      return null;
+    }
+  },
+
+  clarifyTask: async (taskId, answers, autoExecute = true) => {
+    set({ isPlanningTask: true, taskError: null });
+    try {
+      const res = await apiFetch(`/v1/friday/tasks/${encodeURIComponent(taskId)}/clarify`, {
+        method: 'POST',
+        body: JSON.stringify({ answers, model: get().selectedModel, autoExecute })
+      });
+      const payload = await safeParseJson(res);
+      if (!res.ok || !payload?.data?.task) throw new Error(payload?.message || 'Unable to update task clarification.');
+      const task = payload.data.task;
+      set((state) => ({
+        activeTask: task,
+        tasks: [task, ...state.tasks.filter((t) => t.id !== task.id)],
+        isPlanningTask: false
+      }));
+      return task;
+    } catch (err) {
+      set({ isPlanningTask: false, taskError: err?.message || 'Unable to update task clarification.' });
+      return null;
+    }
+  },
+
+  executeTask: async (taskId) => {
+    set({ isExecutingTask: true, taskError: null });
+    try {
+      const res = await apiFetch(`/v1/friday/tasks/${encodeURIComponent(taskId)}/execute`, {
+        method: 'POST',
+        body: JSON.stringify({ model: get().selectedModel })
+      });
+      const payload = await safeParseJson(res);
+      if (!res.ok || !payload?.data?.task) throw new Error(payload?.message || 'Task execution failed.');
+      const task = payload.data.task;
+      set((state) => ({
+        activeTask: task,
+        tasks: [task, ...state.tasks.filter((t) => t.id !== task.id)],
+        isExecutingTask: false
+      }));
+      return task;
+    } catch (err) {
+      set({ isExecutingTask: false, taskError: err?.message || 'Task execution failed.' });
+      return null;
+    }
+  },
+
+  pauseTask: async (taskId) => {
+    try {
+      const res = await apiFetch(`/v1/friday/tasks/${encodeURIComponent(taskId)}/pause`, { method: 'POST' });
+      const payload = await safeParseJson(res);
+      if (!res.ok || !payload?.data?.task) throw new Error(payload?.message || 'Unable to pause task.');
+      const task = payload.data.task;
+      set((state) => ({ activeTask: task, tasks: [task, ...state.tasks.filter((t) => t.id !== task.id)], taskError: null }));
+      return task;
+    } catch (err) {
+      set({ taskError: err?.message || 'Unable to pause task.' });
+      return null;
+    }
+  },
+
+  cancelTask: async (taskId) => {
+    try {
+      const res = await apiFetch(`/v1/friday/tasks/${encodeURIComponent(taskId)}/cancel`, { method: 'POST' });
+      const payload = await safeParseJson(res);
+      if (!res.ok || !payload?.data?.task) throw new Error(payload?.message || 'Unable to cancel task.');
+      const task = payload.data.task;
+      set((state) => ({ activeTask: task, tasks: [task, ...state.tasks.filter((t) => t.id !== task.id)], taskError: null }));
+      return task;
+    } catch (err) {
+      set({ taskError: err?.message || 'Unable to cancel task.' });
+      return null;
+    }
+  },
+
+  approveTaskStep: async (taskId, stepId, reason = '') => {
+    set({ isExecutingTask: true, taskError: null });
+    try {
+      const res = await apiFetch(`/v1/friday/tasks/${encodeURIComponent(taskId)}/steps/${encodeURIComponent(stepId)}/approve`, {
+        method: 'POST',
+        body: JSON.stringify({ ...(reason ? { reason } : {}), autoResume: true })
+      });
+      const payload = await safeParseJson(res);
+      if (!res.ok || !payload?.data?.task) throw new Error(payload?.message || 'Unable to approve task step.');
+      const task = payload.data.task;
+      set((state) => ({ activeTask: task, tasks: [task, ...state.tasks.filter((t) => t.id !== task.id)], isExecutingTask: false }));
+      return task;
+    } catch (err) {
+      set({ isExecutingTask: false, taskError: err?.message || 'Unable to approve task step.' });
+      return null;
+    }
+  },
+
+  rejectTaskStep: async (taskId, stepId, reason = '') => {
+    try {
+      const res = await apiFetch(`/v1/friday/tasks/${encodeURIComponent(taskId)}/steps/${encodeURIComponent(stepId)}/reject`, {
+        method: 'POST',
+        body: JSON.stringify({ ...(reason ? { reason } : {}) })
+      });
+      const payload = await safeParseJson(res);
+      if (!res.ok || !payload?.data?.task) throw new Error(payload?.message || 'Unable to reject task step.');
+      const task = payload.data.task;
+      set((state) => ({ activeTask: task, tasks: [task, ...state.tasks.filter((t) => t.id !== task.id)], taskError: null }));
+      return task;
+    } catch (err) {
+      set({ taskError: err?.message || 'Unable to reject task step.' });
+      return null;
+    }
+  },
+
+  retryTaskStep: async (taskId, stepId) => {
+    set({ isExecutingTask: true, taskError: null });
+    try {
+      const res = await apiFetch(`/v1/friday/tasks/${encodeURIComponent(taskId)}/steps/${encodeURIComponent(stepId)}/retry`, {
+        method: 'POST'
+      });
+      const payload = await safeParseJson(res);
+      if (!res.ok || !payload?.data?.task) throw new Error(payload?.message || 'Unable to retry task step.');
+      const task = payload.data.task;
+      set((state) => ({ activeTask: task, tasks: [task, ...state.tasks.filter((t) => t.id !== task.id)], isExecutingTask: false }));
+      return task;
+    } catch (err) {
+      set({ isExecutingTask: false, taskError: err?.message || 'Unable to retry task step.' });
+      return null;
+    }
+  },
+
+  modifyTaskStep: async (taskId, stepId, params) => {
+    try {
+      const res = await apiFetch(`/v1/friday/tasks/${encodeURIComponent(taskId)}/steps/${encodeURIComponent(stepId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ params })
+      });
+      const payload = await safeParseJson(res);
+      if (!res.ok || !payload?.data?.task) throw new Error(payload?.message || 'Unable to update step parameters.');
+      const task = payload.data.task;
+      set((state) => ({ activeTask: task, tasks: [task, ...state.tasks.filter((t) => t.id !== task.id)], taskError: null }));
+      return task;
+    } catch (err) {
+      set({ taskError: err?.message || 'Unable to update step parameters.' });
+      return null;
     }
   }
 }));

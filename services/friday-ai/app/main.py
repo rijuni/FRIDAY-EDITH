@@ -18,6 +18,7 @@ from app.api.v1.chat import router as chat_router
 from app.api.v1.documents import router as documents_router
 from app.api.v1.embeddings import router as embeddings_router
 from app.api.v1.memory import router as memory_router
+from app.api.v1.agent import router as agent_router
 
 
 @asynccontextmanager
@@ -91,4 +92,5 @@ app.include_router(chat_router, prefix="/v1/chat", tags=["Chat"])
 app.include_router(documents_router, prefix="/v1/documents", tags=["Documents"])
 app.include_router(embeddings_router, prefix="/v1/embeddings", tags=["Embeddings"])
 app.include_router(memory_router, prefix="/v1/memory", tags=["Memory"])
+app.include_router(agent_router, prefix="/v1/agent", tags=["Agent"])
 

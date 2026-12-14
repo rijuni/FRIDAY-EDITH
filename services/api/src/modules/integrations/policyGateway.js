@@ -69,24 +69,115 @@ export async function evaluateToolPolicy({ user, toolId, params = {}, connection
     }
   }
 
-  // 3. Parameter schema validation
-  if (tool.parametersSchema?.required) {
-    for (const reqProp of tool.parametersSchema.required) {
-      if (params[reqProp] === undefined || params[reqProp] === null || params[reqProp] === '') {
-        const error = new Error(`Tool parameter '${reqProp}' is required`);
+function validateToolParameters(schema, params) {
+  if (!params || typeof params !== 'object' || Array.isArray(params)) {
+    const error = new Error('Tool parameters must be a JSON object');
+    error.statusCode = 400;
+    error.errorCode = 'INVALID_TOOL_PARAMETER';
+    throw error;
+  }
+
+  const requiredProps = Array.isArray(schema?.required) ? schema.required : [];
+  for (const reqProp of requiredProps) {
+    if (params[reqProp] === undefined || params[reqProp] === null || params[reqProp] === '') {
+      const error = new Error(`Tool parameter '${reqProp}' is required`);
+      error.statusCode = 400;
+      error.errorCode = 'MISSING_TOOL_PARAMETER';
+      throw error;
+    }
+  }
+
+  const properties = schema?.properties || {};
+  if (schema?.additionalProperties === false) {
+    for (const key of Object.keys(params)) {
+      if (!(key in properties)) {
+        const error = new Error(`Unexpected tool parameter '${key}'`);
         error.statusCode = 400;
-        error.errorCode = 'MISSING_TOOL_PARAMETER';
+        error.errorCode = 'INVALID_TOOL_PARAMETER';
         throw error;
       }
     }
   }
 
-  // 4. Action Digest & Write Approval Requirement (Acceptance Case 6-10)
-  const isWrite = tool.riskClass === 'WRITE';
+  for (const [key, propSchema] of Object.entries(properties)) {
+    const val = params[key];
+    if (val === undefined || val === null) continue;
+
+    if (propSchema.type === 'string') {
+      if (typeof val !== 'string') {
+        const error = new Error(`Tool parameter '${key}' must be a string`);
+        error.statusCode = 400;
+        error.errorCode = 'INVALID_TOOL_PARAMETER';
+        throw error;
+      }
+      if (typeof propSchema.minLength === 'number' && val.length < propSchema.minLength) {
+        const error = new Error(`Tool parameter '${key}' must be at least ${propSchema.minLength} character(s)`);
+        error.statusCode = 400;
+        error.errorCode = 'INVALID_TOOL_PARAMETER';
+        throw error;
+      }
+      if (typeof propSchema.maxLength === 'number' && val.length > propSchema.maxLength) {
+        const error = new Error(`Tool parameter '${key}' exceeds max length of ${propSchema.maxLength}`);
+        error.statusCode = 400;
+        error.errorCode = 'INVALID_TOOL_PARAMETER';
+        throw error;
+      }
+      if (Array.isArray(propSchema.enum) && !propSchema.enum.includes(val)) {
+        const error = new Error(`Tool parameter '${key}' must be one of: ${propSchema.enum.join(', ')}`);
+        error.statusCode = 400;
+        error.errorCode = 'INVALID_TOOL_PARAMETER';
+        throw error;
+      }
+    } else if (propSchema.type === 'number') {
+      if (typeof val !== 'number' || !Number.isFinite(val)) {
+        const error = new Error(`Tool parameter '${key}' must be a valid number`);
+        error.statusCode = 400;
+        error.errorCode = 'INVALID_TOOL_PARAMETER';
+        throw error;
+      }
+      if (typeof propSchema.minimum === 'number' && val < propSchema.minimum) {
+        const error = new Error(`Tool parameter '${key}' must be >= ${propSchema.minimum}`);
+        error.statusCode = 400;
+        error.errorCode = 'INVALID_TOOL_PARAMETER';
+        throw error;
+      }
+      if (typeof propSchema.maximum === 'number' && val > propSchema.maximum) {
+        const error = new Error(`Tool parameter '${key}' must be <= ${propSchema.maximum}`);
+        error.statusCode = 400;
+        error.errorCode = 'INVALID_TOOL_PARAMETER';
+        throw error;
+      }
+    } else if (propSchema.type === 'array') {
+      if (!Array.isArray(val)) {
+        const error = new Error(`Tool parameter '${key}' must be an array`);
+        error.statusCode = 400;
+        error.errorCode = 'INVALID_TOOL_PARAMETER';
+        throw error;
+      }
+      if (typeof propSchema.maxItems === 'number' && val.length > propSchema.maxItems) {
+        const error = new Error(`Tool parameter '${key}' exceeds max items (${propSchema.maxItems})`);
+        error.statusCode = 400;
+        error.errorCode = 'INVALID_TOOL_PARAMETER';
+        throw error;
+      }
+    } else if (propSchema.type === 'boolean' && typeof val !== 'boolean') {
+      const error = new Error(`Tool parameter '${key}' must be a boolean`);
+      error.statusCode = 400;
+      error.errorCode = 'INVALID_TOOL_PARAMETER';
+      throw error;
+    }
+  }
+}
+
+  // 3. Strict parameter schema validation
+  validateToolParameters(tool.parametersSchema, params);
+
+  // 4. 3-tier Risk Classification & Action Digest (Acceptance Case 6-10)
+  const riskTier = tool.riskTier || (tool.riskClass === 'WRITE' ? 'SENSITIVE' : 'READ_ONLY');
+  const requiresApproval = riskTier !== 'READ_ONLY' || tool.riskClass === 'WRITE';
   let actionDigest = null;
 
-  if (isWrite) {
-    // Normalize parameters deterministically for hashing
+  if (requiresApproval) {
     const normalizedKeys = Object.keys(params).sort();
     const normalizedObj = {};
     for (const k of normalizedKeys) normalizedObj[k] = params[k];
@@ -101,7 +192,8 @@ export async function evaluateToolPolicy({ user, toolId, params = {}, connection
     allowed: true,
     tool,
     connection,
-    requiresApproval: isWrite,
+    riskTier,
+    requiresApproval,
     actionDigest
   };
 }

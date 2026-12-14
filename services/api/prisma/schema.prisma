@@ -33,6 +33,7 @@ model User {
   integrations   IntegrationConnection[]
   integrationStates IntegrationState[]
   toolInvocations ToolInvocation[]
+  tasks          AgentTask[]
 
   @@index([email])
 }
@@ -96,6 +97,7 @@ model Conversation {
   user        User         @relation(fields: [userId], references: [id], onDelete: Cascade)
   messages    Message[]
   attachments Attachment[]
+  tasks       AgentTask[]
 
   @@index([userId])
   @@index([updatedAt])
@@ -268,6 +270,8 @@ model ToolInvocation {
   userId               String
   connectionId         String?
   conversationId       String?
+  taskId               String?
+  taskStepId           String?
   toolId               String
   status               String    @default("PENDING_APPROVAL")
   idempotencyKey       String    @unique
@@ -284,19 +288,87 @@ model ToolInvocation {
 
   @@index([userId, toolId])
   @@index([status])
+  @@index([taskId])
 }
 
 model ToolApproval {
   id             String    @id @default(cuid())
   invocationId   String    @unique
+  taskId         String?
+  taskStepId     String?
   actionDigest   String
   status         String    @default("PENDING")
   approvedBy     String?
+  decisionReason String?   @db.Text
   resolvedAt     DateTime?
+  consumedAt     DateTime?
   expiresAt      DateTime
   createdAt      DateTime  @default(now())
 
   invocation     ToolInvocation @relation(fields: [invocationId], references: [id], onDelete: Cascade)
 
   @@index([status, expiresAt])
+  @@index([taskId])
+}
+
+model AgentTask {
+  id                String          @id @default(cuid())
+  userId            String
+  conversationId    String?
+  objective         String          @db.Text
+  goalSummary       String?         @db.Text
+  status            String          @default("PENDING") // PENDING, PLANNING, AWAITING_APPROVAL, RUNNING, PAUSED, COMPLETED, FAILED, CANCELLED
+  planJson          String?         @db.LongText
+  clarificationJson String?         @db.LongText
+  currentStepIndex  Int             @default(0)
+  maxSteps          Int             @default(12)
+  maxDurationMs     Int             @default(300000)
+  stepCount         Int             @default(0)
+  errorMessage      String?         @db.Text
+  resultSummary     String?         @db.LongText
+  metadata          String?         @db.LongText
+  startedAt         DateTime?
+  completedAt       DateTime?
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+
+  user              User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  conversation      Conversation?   @relation(fields: [conversationId], references: [id], onDelete: SetNull)
+  steps             AgentTaskStep[]
+
+  @@index([userId, status])
+  @@index([userId, createdAt])
+  @@index([conversationId])
+}
+
+model AgentTaskStep {
+  id             String    @id @default(cuid())
+  taskId         String
+  stepKey        String
+  stepOrder      Int
+  title          String
+  description    String?   @db.Text
+  stepType       String    @default("TOOL") // TOOL, REASONING, RAG_SYNTHESIS, REPORT
+  toolId         String?
+  riskTier       String    @default("READ_ONLY") // READ_ONLY, WRITE_REVERSIBLE, SENSITIVE
+  dependsOnJson  String?   @db.Text
+  inputJson      String?   @db.LongText
+  outputJson     String?   @db.LongText
+  status         String    @default("PENDING") // PENDING, AWAITING_APPROVAL, RUNNING, PAUSED, COMPLETED, FAILED, SKIPPED, CANCELLED
+  attemptCount   Int       @default(0)
+  maxAttempts    Int       @default(2)
+  idempotencyKey String?   @unique
+  invocationId   String?
+  approvalId     String?
+  errorMessage   String?   @db.Text
+  startedAt      DateTime?
+  completedAt    DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  task           AgentTask @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@unique([taskId, stepKey])
+  @@index([taskId, stepOrder])
+  @@index([taskId, status])
 }

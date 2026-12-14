@@ -1,9 +1,11 @@
 import { prisma } from '../../repositories/prisma.js';
 import { googleAdapter } from './adapters/google.adapter.js';
+import { selectRagCandidates } from '../knowledge/knowledge.service.js';
+import { listAndSearchMemories } from '../memory/memory.service.js';
 
 /**
  * Registry of typed tools available for execution.
- * Each tool declares strict parameter schemas, risk classification, and required scopes.
+ * Each tool declares strict parameter schemas, 3-tier risk classification, and required scopes.
  * Prohibits raw shell execution, raw SQL, or model-supplied endpoints.
  */
 export const TOOL_REGISTRY = new Map();
@@ -15,6 +17,7 @@ export const TOOL_REGISTRY = new Map();
  *   name: string,
  *   description: string,
  *   riskClass: 'READ_ONLY' | 'WRITE',
+ *   riskTier?: 'READ_ONLY' | 'WRITE_REVERSIBLE' | 'SENSITIVE',
  *   requiredScopes: string[],
  *   parametersSchema: object,
  *   execute: Function
@@ -24,8 +27,11 @@ export function registerTool(toolDefinition) {
   if (!toolDefinition.id || !toolDefinition.name || !toolDefinition.riskClass) {
     throw new Error('Tool registration requires id, name, and riskClass');
   }
+  const derivedTier = toolDefinition.riskTier
+    || (toolDefinition.riskClass === 'READ_ONLY' ? 'READ_ONLY' : 'SENSITIVE');
   TOOL_REGISTRY.set(toolDefinition.id, {
     ...toolDefinition,
+    riskTier: derivedTier,
     requiredScopes: toolDefinition.requiredScopes || []
   });
 }
@@ -40,6 +46,7 @@ registerTool({
   parametersSchema: {
     type: 'object',
     required: ['expression'],
+    additionalProperties: false,
     properties: {
       expression: { type: 'string', minLength: 1, maxLength: 100 }
     }
@@ -63,44 +70,159 @@ registerTool({
   }
 });
 
-// 3. memory_search: Read-only memory search scoped to the authenticated owner
+// 2. memory_search: Semantic + lexical read-only memory search scoped to authenticated owner
 registerTool({
   id: 'memory_search',
   name: 'Personal Memory Search',
-  description: 'Searches user memory notes for relevant personal context.',
+  description: 'Searches user-approved persistent semantic memories for relevant personal facts, preferences, and ongoing projects.',
   riskClass: 'READ_ONLY',
-  requiredScopes: ['memory:read'],
+  riskTier: 'READ_ONLY',
+  requiredScopes: [],
   parametersSchema: {
     type: 'object',
     required: ['query'],
+    additionalProperties: false,
     properties: {
-      query: { type: 'string', minLength: 1, maxLength: 200 }
+      query: { type: 'string', minLength: 1, maxLength: 300 },
+      memoryType: { type: 'string', enum: ['USER_FACT', 'USER_PREFERENCE', 'ONGOING_PROJECT', 'INFERRED_INFO'] },
+      limit: { type: 'number', minimum: 1, maximum: 20 }
     }
   },
   execute: async ({ user, params }) => {
-    const q = String(params.query || '').trim().toLowerCase();
-    const memories = await prisma.memoryItem.findMany({
-      where: {
-        userId: user.id,
-        content: { contains: q }
-      },
-      take: 10,
-      select: { id: true, category: true, content: true, updatedAt: true }
+    const q = String(params.query || '').trim();
+    const items = await listAndSearchMemories({
+      userId: user.id,
+      query: q,
+      status: 'APPROVED',
+      memoryType: params.memoryType || null,
+      limit: params.limit || 10
     });
-    return { query: q, count: memories.length, items: memories };
+    return {
+      query: q,
+      count: items.length,
+      items: items.map((m) => ({
+        id: m.id,
+        category: m.category,
+        memoryType: m.memoryType,
+        content: m.content,
+        relevanceScore: m.relevanceScore ?? null,
+        updatedAt: m.updatedAt
+      }))
+    };
   }
 });
 
-// 4. sample_write: Sample external write action (e.g. creating an issue or calendar event)
+// 3. rag_search: Read-only hybrid semantic + lexical search across user's uploaded Knowledge Bases
+registerTool({
+  id: 'rag_search',
+  name: 'Knowledge Base Semantic Search',
+  description: 'Searches the user uploaded PDFs, DOCX, XLSX, Markdown, and text documents returning cited snippets and page numbers.',
+  riskClass: 'READ_ONLY',
+  riskTier: 'READ_ONLY',
+  requiredScopes: [],
+  parametersSchema: {
+    type: 'object',
+    required: ['query'],
+    additionalProperties: false,
+    properties: {
+      query: { type: 'string', minLength: 1, maxLength: 500 },
+      knowledgeBaseIds: { type: 'array', maxItems: 10 },
+      topK: { type: 'number', minimum: 1, maximum: 15 }
+    }
+  },
+  execute: async ({ user, params }) => {
+    const q = String(params.query || '').trim();
+    const topK = Math.min(15, Math.max(1, Number(params.topK || 5)));
+    const kbIds = Array.isArray(params.knowledgeBaseIds) ? params.knowledgeBaseIds : null;
+    const candidates = await selectRagCandidates({
+      userId: user.id,
+      query: q,
+      knowledgeBaseIds: kbIds,
+      maxCandidates: Math.max(topK * 3, 12)
+    });
+    const terms = [...new Set((q.toLowerCase().match(/[\p{L}\p{N}_'-]{2,}/gu) || []))];
+    const ranked = (candidates.chunks || []).map((chunk) => {
+      const lower = String(chunk.text || '').toLowerCase();
+      const lexHits = terms.reduce((acc, term) => acc + (lower.includes(term) ? 1 : 0), 0);
+      const lexScore = terms.length ? lexHits / terms.length : 0;
+      const semScore = Number(chunk.precomputed_semantic_score || 0);
+      const combined = semScore > 0 ? (0.65 * semScore + 0.35 * lexScore) : lexScore;
+      return { chunk, combined };
+    })
+      .filter((item) => item.combined > 0.05)
+      .sort((a, b) => b.combined - a.combined)
+      .slice(0, topK)
+      .map(({ chunk, combined }, idx) => ({
+        label: `S${idx + 1}`,
+        id: chunk.id,
+        source: chunk.source,
+        title: chunk.title,
+        pageNumber: chunk.page_number ?? null,
+        sectionLabel: chunk.section_label ?? null,
+        chunkIndex: chunk.chunk_index ?? 0,
+        relevanceScore: Number(combined.toFixed(4)),
+        excerpt: String(chunk.text || '').slice(0, 1200)
+      }));
+    return {
+      query: q,
+      hasKnowledgeBase: candidates.hasKnowledgeBase,
+      retrievalMode: candidates.queryEmbedding ? 'hybrid_dense_bm25' : 'bm25_fallback',
+      count: ranked.length,
+      passages: ranked
+    };
+  }
+});
+
+// 4. report_format: Safe read-only data structuring helper for consolidated agent reports
+registerTool({
+  id: 'report_format',
+  name: 'Structured Report Formatter',
+  description: 'Formats gathered findings and citations into a structured markdown briefing without external side effects.',
+  riskClass: 'READ_ONLY',
+  riskTier: 'READ_ONLY',
+  requiredScopes: [],
+  parametersSchema: {
+    type: 'object',
+    required: ['title', 'sections'],
+    additionalProperties: false,
+    properties: {
+      title: { type: 'string', minLength: 1, maxLength: 200 },
+      sections: { type: 'array', maxItems: 20 },
+      summary: { type: 'string', maxLength: 4000 }
+    }
+  },
+  execute: async ({ params }) => {
+    const title = String(params.title || 'Briefing').trim();
+    const sections = Array.isArray(params.sections) ? params.sections : [];
+    const lines = [`# ${title}`, ''];
+    if (params.summary) lines.push(String(params.summary).trim(), '');
+    for (const sec of sections) {
+      if (typeof sec === 'string') {
+        lines.push(`- ${sec}`);
+      } else if (sec && typeof sec === 'object') {
+        lines.push(`## ${sec.heading || 'Section'}`, '', String(sec.body || ''), '');
+      }
+    }
+    return {
+      title,
+      sectionCount: sections.length,
+      markdown: lines.join('\n').trim()
+    };
+  }
+});
+
+// 5. sample_write: Sensitive external write action requiring explicit human approval
 registerTool({
   id: 'sample_write',
   name: 'External Action Writer',
-  description: 'Performs an external modification action requiring explicit user consent.',
+  description: 'Performs a sensitive external modification action requiring explicit user consent.',
   riskClass: 'WRITE',
+  riskTier: 'SENSITIVE',
   requiredScopes: ['write'],
   parametersSchema: {
     type: 'object',
     required: ['target', 'content'],
+    additionalProperties: false,
     properties: {
       target: { type: 'string', minLength: 1, maxLength: 200 },
       content: { type: 'string', minLength: 1, maxLength: 2000 }
@@ -162,12 +284,13 @@ registerTool({
   }
 });
 
-// 13. gmail_create_draft: Governed Write - Create an email draft (requires ToolApproval)
+// 13. gmail_create_draft: Reversible Write - Create an email draft (requires ToolApproval)
 registerTool({
   id: 'gmail_create_draft',
   name: 'Gmail Draft Creator',
   description: 'Creates a new Gmail draft without sending it immediately.',
   riskClass: 'WRITE',
+  riskTier: 'WRITE_REVERSIBLE',
   requiredScopes: ['gmail:write'],
   parametersSchema: {
     type: 'object',
@@ -188,12 +311,13 @@ registerTool({
   }
 });
 
-// 14. gmail_send_message: Governed Write - Send an email directly (requires ToolApproval)
+// 14. gmail_send_message: Sensitive / Irreversible - Send an email directly (requires ToolApproval)
 registerTool({
   id: 'gmail_send_message',
   name: 'Gmail Email Sender',
   description: 'Sends an email to a recipient. Requires explicit user review and confirmation.',
   riskClass: 'WRITE',
+  riskTier: 'SENSITIVE',
   requiredScopes: ['gmail:write'],
   parametersSchema: {
     type: 'object',
@@ -263,12 +387,13 @@ registerTool({
   }
 });
 
-// 17. calendar_create_event: Governed Write - Create a calendar event (requires ToolApproval)
+// 17. calendar_create_event: Sensitive Write - Create a calendar event (requires ToolApproval)
 registerTool({
   id: 'calendar_create_event',
   name: 'Google Calendar Event Creator',
   description: 'Creates a calendar event. Requires explicit user preview and approval.',
   riskClass: 'WRITE',
+  riskTier: 'SENSITIVE',
   requiredScopes: ['calendar:write'],
   parametersSchema: {
     type: 'object',
@@ -347,6 +472,7 @@ export function listRegisteredTools() {
     name: t.name,
     description: t.description,
     riskClass: t.riskClass,
+    riskTier: t.riskTier,
     requiredScopes: t.requiredScopes,
     parametersSchema: t.parametersSchema
   }));

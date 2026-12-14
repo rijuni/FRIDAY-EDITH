@@ -27,7 +27,20 @@ const LARGE_TEXT_FIELDS = new Set([
   'IntegrationConnection.scopes',
   'ToolInvocation.redactedInputSummary',
   'ToolInvocation.resultSummary',
-  'ToolInvocation.errorMessage'
+  'ToolInvocation.errorMessage',
+  'ToolApproval.decisionReason',
+  'AgentTask.objective',
+  'AgentTask.goalSummary',
+  'AgentTask.planJson',
+  'AgentTask.clarificationJson',
+  'AgentTask.errorMessage',
+  'AgentTask.resultSummary',
+  'AgentTask.metadata',
+  'AgentTaskStep.description',
+  'AgentTaskStep.dependsOnJson',
+  'AgentTaskStep.inputJson',
+  'AgentTaskStep.outputJson',
+  'AgentTaskStep.errorMessage'
 ]);
 
 function parseModels(schemaText) {
@@ -65,7 +78,9 @@ const EXPECTED_MODELS = new Set([
   'IntegrationConnection',
   'IntegrationState',
   'ToolInvocation',
-  'ToolApproval'
+  'ToolApproval',
+  'AgentTask',
+  'AgentTaskStep'
 ]);
 
 export function validateMySqlCompatibility() {

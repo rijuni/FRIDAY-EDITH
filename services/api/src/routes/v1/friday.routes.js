@@ -4,6 +4,7 @@ import { validate } from '../../middleware/validate.js';
 import { authenticate } from '../../middleware/authenticate.js';
 import { chatLimiter } from '../../middleware/rateLimit.js';
 import * as fridayController from '../../controllers/friday.controller.js';
+import * as taskController from '../../controllers/task.controller.js';
 import { prisma } from '../../repositories/prisma.js';
 import { logger } from '../../utils/logger.js';
 import { googleAdapter } from '../../modules/integrations/adapters/google.adapter.js';
@@ -340,5 +341,83 @@ fridayRouter.post('/integrations/google/context', validate(googleContextSchema),
     });
   }
 });
+
+// Phase 3: Autonomous Task Planning, Orchestration & Approval Lifecycle
+const taskStatusEnum = z.enum([
+  'PENDING',
+  'PLANNING',
+  'AWAITING_APPROVAL',
+  'RUNNING',
+  'PAUSED',
+  'COMPLETED',
+  'FAILED',
+  'CANCELLED'
+]);
+
+const listTasksSchema = {
+  query: z.object({
+    status: taskStatusEnum.optional(),
+    limit: z.coerce.number().int().min(1).max(50).optional()
+  })
+};
+
+const createTaskSchema = {
+  body: z.object({
+    objective: z.string().trim().min(3, 'Task objective must be at least 3 characters').max(4000),
+    conversationId: z.string().min(1).max(64).optional(),
+    model: z.string().trim().min(1).max(100).optional(),
+    maxSteps: z.number().int().min(1).max(12).optional(),
+    maxDurationMs: z.number().int().min(10000).max(600000).optional(),
+    autoExecute: z.boolean().optional(),
+    clarifications: z.record(z.string().max(2000)).optional()
+  }).strict()
+};
+
+const taskIdSchema = { params: z.object({ id: z.string().min(1).max(64) }) };
+const taskStepIdSchema = { params: z.object({ id: z.string().min(1).max(64), stepId: z.string().min(1).max(64) }) };
+
+const clarifyTaskSchema = {
+  params: taskIdSchema.params,
+  body: z.object({
+    answers: z.record(z.string().max(2000)),
+    model: z.string().trim().min(1).max(100).optional(),
+    autoExecute: z.boolean().optional()
+  }).strict()
+};
+
+const executeTaskSchema = {
+  params: taskIdSchema.params,
+  body: z.object({
+    model: z.string().trim().min(1).max(100).optional()
+  }).strict().optional()
+};
+
+const stepDecisionSchema = {
+  params: taskStepIdSchema.params,
+  body: z.object({
+    reason: z.string().trim().max(500).optional(),
+    autoResume: z.boolean().optional()
+  }).strict().optional()
+};
+
+const modifyStepSchema = {
+  params: taskStepIdSchema.params,
+  body: z.object({
+    params: z.record(z.any())
+  }).strict()
+};
+
+fridayRouter.get('/tasks', validate(listTasksSchema), taskController.listTasks);
+fridayRouter.post('/tasks', chatLimiter, validate(createTaskSchema), taskController.createTask);
+fridayRouter.get('/tasks/:id', validate(taskIdSchema), taskController.getTask);
+fridayRouter.post('/tasks/:id/clarify', chatLimiter, validate(clarifyTaskSchema), taskController.clarifyTask);
+fridayRouter.post('/tasks/:id/execute', chatLimiter, validate(executeTaskSchema), taskController.runOrResumeTask);
+fridayRouter.post('/tasks/:id/resume', chatLimiter, validate(executeTaskSchema), taskController.runOrResumeTask);
+fridayRouter.post('/tasks/:id/pause', validate(taskIdSchema), taskController.pauseTaskHandler);
+fridayRouter.post('/tasks/:id/cancel', validate(taskIdSchema), taskController.cancelTaskHandler);
+fridayRouter.post('/tasks/:id/steps/:stepId/approve', chatLimiter, validate(stepDecisionSchema), taskController.approveStepHandler);
+fridayRouter.post('/tasks/:id/steps/:stepId/reject', validate(stepDecisionSchema), taskController.rejectStepHandler);
+fridayRouter.post('/tasks/:id/steps/:stepId/retry', chatLimiter, validate(taskStepIdSchema), taskController.retryStepHandler);
+fridayRouter.patch('/tasks/:id/steps/:stepId', validate(modifyStepSchema), taskController.modifyStepHandler);
 
 

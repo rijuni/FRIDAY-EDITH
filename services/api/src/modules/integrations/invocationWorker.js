@@ -5,23 +5,20 @@ import { auditService } from '../audit/audit.service.js';
 
 const INVOCATION_TIMEOUT_MS = 30000;
 
+function isTransientToolError(err) {
+  const code = String(err?.errorCode || '');
+  const msg = String(err?.message || '').toLowerCase();
+  return (
+    code === 'GOOGLE_NETWORK_ERROR' ||
+    Number(err?.statusCode) >= 500 ||
+    msg.includes('timed out') ||
+    msg.includes('network') ||
+    msg.includes('rate limit')
+  );
+}
+
 /**
- * Executes a tool through policy enforcement, approval gates, and idempotency control.
- *
- * Implements:
- * - Approval gate verification (Acceptance Case 6-10)
- * - Idempotency deduplication (Acceptance Case 6-11)
- * - Bounded timeouts & error handling (Acceptance Case 6-12)
- *
- * @param {{
- *   user: { id: string, role: string },
- *   toolId: string,
- *   params: object,
- *   connectionId?: string,
- *   conversationId?: string,
- *   idempotencyKey: string,
- *   approvalId?: string
- * }} invocationRequest
+ * Executes a tool through policy enforcement, approval gates, single-use consumption, and idempotency control.
  */
 export async function invokeTool({
   user,
@@ -29,8 +26,11 @@ export async function invokeTool({
   params = {},
   connectionId = null,
   conversationId = null,
+  taskId = null,
+  taskStepId = null,
   idempotencyKey,
-  approvalId = null
+  approvalId = null,
+  maxReadRetries = 1
 }) {
   if (!idempotencyKey) {
     const error = new Error('idempotencyKey is required for tool invocation');
@@ -51,7 +51,6 @@ export async function invokeTool({
       error.errorCode = 'IDEMPOTENCY_COLLISION';
       throw error;
     }
-    // Return existing result/status safely
     return {
       invocationId: existing.id,
       status: existing.status,
@@ -69,15 +68,16 @@ export async function invokeTool({
     connectionId
   });
 
-  // 3. Write Approval Verification (Acceptance Case 6-10)
+  // 3. Write / Sensitive Approval Verification (Acceptance Case 6-10 + single-use replay guard)
   if (policy.requiresApproval) {
     if (!approvalId) {
-      // Create pending ToolInvocation and ToolApproval
       const invocation = await prisma.toolInvocation.create({
         data: {
           userId: user.id,
           connectionId: connectionId || null,
           conversationId: conversationId || null,
+          taskId: taskId || null,
+          taskStepId: taskStepId || null,
           toolId,
           status: 'PENDING_APPROVAL',
           idempotencyKey,
@@ -88,9 +88,11 @@ export async function invokeTool({
       const approval = await prisma.toolApproval.create({
         data: {
           invocationId: invocation.id,
+          taskId: taskId || null,
+          taskStepId: taskStepId || null,
           actionDigest: policy.actionDigest,
           status: 'PENDING',
-          expiresAt: new Date(Date.now() + 15 * 60 * 1000) // 15m expiration
+          expiresAt: new Date(Date.now() + 15 * 60 * 1000)
         }
       });
 
@@ -98,13 +100,13 @@ export async function invokeTool({
         invocationId: invocation.id,
         approvalId: approval.id,
         status: 'PENDING_APPROVAL',
+        riskTier: policy.riskTier,
         requiresApproval: true,
         actionDigest: policy.actionDigest,
-        message: 'This write action requires user confirmation before execution.'
+        message: 'This action requires explicit user confirmation before execution.'
       };
     }
 
-    // Verify existing approval
     const approval = await prisma.toolApproval.findUnique({
       where: { id: approvalId },
       include: { invocation: true }
@@ -117,13 +119,6 @@ export async function invokeTool({
       throw error;
     }
 
-    if (approval.status !== 'APPROVED') {
-      const error = new Error(`Action has not been approved (status: ${approval.status})`);
-      error.statusCode = 403;
-      error.errorCode = 'APPROVAL_NOT_GRANTED';
-      throw error;
-    }
-
     if (approval.actionDigest !== policy.actionDigest) {
       const error = new Error('Action parameters have been modified since approval (digest mismatch)');
       error.statusCode = 400;
@@ -131,10 +126,36 @@ export async function invokeTool({
       throw error;
     }
 
+    if (approval.status !== 'APPROVED' || !approval.approvedBy) {
+      const error = new Error(`Action has not been approved by user (status: ${approval.status})`);
+      error.statusCode = 403;
+      error.errorCode = 'APPROVAL_NOT_GRANTED';
+      throw error;
+    }
+
     if (new Date() > approval.expiresAt) {
       const error = new Error('Approval has expired');
       error.statusCode = 400;
       error.errorCode = 'APPROVAL_EXPIRED';
+      throw error;
+    }
+
+    if (approval.consumedAt) {
+      const error = new Error('Approval has already been consumed and cannot be reused');
+      error.statusCode = 409;
+      error.errorCode = 'APPROVAL_ALREADY_CONSUMED';
+      throw error;
+    }
+
+    // Consume single-use approval atomically before external side effects
+    const consumeRes = await prisma.toolApproval.updateMany({
+      where: { id: approval.id, status: 'APPROVED', consumedAt: null },
+      data: { consumedAt: new Date() }
+    });
+    if (!consumeRes.count) {
+      const error = new Error('Approval has already been consumed and cannot be reused');
+      error.statusCode = 409;
+      error.errorCode = 'APPROVAL_ALREADY_CONSUMED';
       throw error;
     }
   }
@@ -154,6 +175,8 @@ export async function invokeTool({
       userId: user.id,
       connectionId: connectionId || null,
       conversationId: conversationId || null,
+      taskId: taskId || null,
+      taskStepId: taskStepId || null,
       toolId,
       status: 'RUNNING',
       idempotencyKey,
@@ -162,21 +185,34 @@ export async function invokeTool({
     }
   });
 
-  // 6. Execute bounded tool with timeout (Acceptance Case 6-12)
+  // 6. Execute bounded tool with timeout (and transient retry strictly for READ_ONLY tools)
+  const maxAttempts = policy.riskTier === 'READ_ONLY' ? Math.max(1, 1 + Number(maxReadRetries || 0)) : 1;
   let rawResult;
   let status = 'COMPLETED';
   let errorMessage = null;
+  let attemptsUsed = 0;
 
-  try {
-    rawResult = await Promise.race([
-      policy.tool.execute({ user, params, accessToken }),
-      new Promise((_, reject) =>
-        setTimeout(() => reject(new Error(`Tool execution timed out after ${INVOCATION_TIMEOUT_MS}ms`)), INVOCATION_TIMEOUT_MS)
-      )
-    ]);
-  } catch (err) {
-    status = 'FAILED';
-    errorMessage = err.message || 'Tool execution encountered an unexpected error';
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    attemptsUsed = attempt;
+    try {
+      rawResult = await Promise.race([
+        policy.tool.execute({ user, params, accessToken }),
+        new Promise((_, reject) =>
+          setTimeout(() => reject(new Error(`Tool execution timed out after ${INVOCATION_TIMEOUT_MS}ms`)), INVOCATION_TIMEOUT_MS)
+        )
+      ]);
+      status = 'COMPLETED';
+      errorMessage = null;
+      break;
+    } catch (err) {
+      status = 'FAILED';
+      errorMessage = err.message || 'Tool execution encountered an unexpected error';
+      if (attempt < maxAttempts && policy.riskTier === 'READ_ONLY' && isTransientToolError(err)) {
+        await new Promise((res) => setTimeout(res, 150 * attempt));
+        continue;
+      }
+      break;
+    }
   }
 
   // Wrap output with anti-prompt-injection sanitization
@@ -209,7 +245,11 @@ export async function invokeTool({
     status: status === 'COMPLETED' ? 'SUCCESS' : 'FAILURE',
     details: {
       toolId,
+      riskTier: policy.riskTier,
       connectionId,
+      taskId,
+      taskStepId,
+      attemptsUsed,
       status,
       errorMessage,
       idempotencyKey
@@ -234,7 +274,7 @@ export async function invokeTool({
  * Resolves approval state (approves or denies a pending tool invocation).
  * @param {{ approvalId: string, userId: string, decision: 'APPROVED' | 'DENIED' }} params
  */
-export async function resolveToolApproval({ approvalId, userId, decision }) {
+export async function resolveToolApproval({ approvalId, userId, decision, decisionReason = null }) {
   const approval = await prisma.toolApproval.findUnique({
     where: { id: approvalId },
     include: { invocation: true }
@@ -254,11 +294,23 @@ export async function resolveToolApproval({ approvalId, userId, decision }) {
     throw error;
   }
 
+  if (decision === 'APPROVED' && new Date() > approval.expiresAt) {
+    await prisma.toolApproval.update({
+      where: { id: approvalId },
+      data: { status: 'EXPIRED', resolvedAt: new Date() }
+    });
+    const error = new Error('Approval request has expired and must be requested again');
+    error.statusCode = 400;
+    error.errorCode = 'APPROVAL_EXPIRED';
+    throw error;
+  }
+
   const updated = await prisma.toolApproval.update({
     where: { id: approvalId },
     data: {
       status: decision,
       approvedBy: decision === 'APPROVED' ? userId : null,
+      decisionReason: decisionReason ? String(decisionReason).slice(0, 500) : null,
       resolvedAt: new Date()
     }
   });

@@ -36,7 +36,8 @@ import {
   X,
   Loader2,
   FileText,
-  Mail
+  Mail,
+  ListChecks
 } from 'lucide-react';
 import { useFridayStore } from '../../../stores/fridayStore';
 import { useAuthStore } from '../../../stores/authStore';
@@ -46,6 +47,7 @@ import { FridayHelpModal } from '../components/FridayHelpModal';
 import { FridayMemoryModal } from '../components/FridayMemoryModal';
 import { FridayKnowledgeModal } from '../components/FridayKnowledgeModal';
 import { FridayGoogleModal } from '../components/FridayGoogleModal';
+import { FridayTasksModal } from '../components/FridayTasksModal';
 
 const MAX_ATTACHMENT_BYTES = 1024 * 1024 * 1024;
 const EXTENSION_MIME_MAP = {
@@ -75,6 +77,7 @@ export function FridayDashboard() {
   const [memoryOpen, setMemoryOpen] = useState(false);
   const [knowledgeOpen, setKnowledgeOpen] = useState(false);
   const [googleOpen, setGoogleOpen] = useState(false);
+  const [tasksOpen, setTasksOpen] = useState(false);
   const {
     conversations,
     pagination,
@@ -392,6 +395,14 @@ export function FridayDashboard() {
             >
               <Mail className="h-4 w-4" />
               <span>Google Workspace</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setTasksOpen(true)}
+              className="mb-4 -mt-2 flex w-full items-center justify-center gap-2 rounded-xl border border-indigo-300/25 bg-indigo-500/10 px-4 py-2 text-xs font-medium text-indigo-100 transition-colors hover:bg-indigo-500/20 cursor-pointer"
+            >
+              <ListChecks className="h-4 w-4" />
+              <span>Autonomous Tasks</span>
             </button>
 
             {/* Recent Transcripts List */}
@@ -992,6 +1003,7 @@ export function FridayDashboard() {
       <FridayMemoryModal isOpen={memoryOpen} onClose={() => setMemoryOpen(false)} />
       <FridayKnowledgeModal isOpen={knowledgeOpen} onClose={() => setKnowledgeOpen(false)} />
       <FridayGoogleModal isOpen={googleOpen} onClose={() => setGoogleOpen(false)} />
+      <FridayTasksModal isOpen={tasksOpen} onClose={() => setTasksOpen(false)} />
       <FridayHelpModal
         isOpen={helpOpen}
         onClose={() => setHelpOpen(false)}

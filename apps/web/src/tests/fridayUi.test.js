@@ -155,6 +155,28 @@ describe('Frontend F.R.I.D.A.Y. Modals, Voice Controls & Ingestion Boundaries', 
     assert.match(html, /Zero-Trust Google Token Security/);
   });
 
+  it('FridayTasksModal renders accessible task workflow controls and history panel', async () => {
+    const FridayTasksModal = await loadJsxComponent(
+      'features/friday/components/FridayTasksModal.jsx',
+      'FridayTasksModal'
+    );
+
+    const html = renderToStaticMarkup(
+      React.createElement(FridayTasksModal, {
+        isOpen: true,
+        onClose: () => { },
+        initialObjective: 'Review Q4 policy updates'
+      })
+    );
+
+    assert.match(html, /role="dialog"/);
+    assert.match(html, /Autonomous Tasks &amp; Workflows/);
+    assert.match(html, /aria-label="Task objective"/);
+    assert.match(html, /Preview Plan/);
+    assert.match(html, /Plan &amp; Run/);
+    assert.match(html, /Task History/);
+  });
+
   it('NebulaOrb renders visual AI state indicator', async () => {
     const NebulaOrb = await loadJsxComponent(
       'features/friday/components/NebulaOrb.jsx',
