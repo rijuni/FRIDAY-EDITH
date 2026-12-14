@@ -794,7 +794,9 @@ export function FridayDashboard() {
                               <ul className="space-y-1">
                                 {msg.citations.map((citation) => (
                                   <li key={`${citation.id}-${citation.label}`}>
-                                    [{citation.label}] {citation.source} · chunk {citation.chunkIndex + 1}
+                                    [{citation.label}] {citation.source}
+                                    {citation.pageNumber ? ` · Page ${citation.pageNumber}` : ` · chunk ${citation.chunkIndex + 1}`}
+                                    {citation.sectionLabel && citation.sectionLabel !== `Page ${citation.pageNumber}` ? ` (${citation.sectionLabel})` : ''}
                                   </li>
                                 ))}
                               </ul>

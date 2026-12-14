@@ -100,10 +100,11 @@ export const useFridayStore = create((set, get) => ({
 
   clearPendingAttachments: () => set({ pendingAttachments: [] }),
 
-  fetchMemories: async () => {
+  fetchMemories: async (query = '') => {
     set({ isLoadingMemories: true });
     try {
-      const response = await apiFetch('/v1/friday/memory');
+      const qs = query && query.trim() ? `?q=${encodeURIComponent(query.trim())}` : '';
+      const response = await apiFetch(`/v1/friday/memory${qs}`);
       const payload = await safeParseJson(response);
       if (!response.ok) throw new Error(payload?.message || 'Unable to load saved memory.');
       set({ memories: payload?.data?.memories || [], isLoadingMemories: false });
@@ -114,11 +115,11 @@ export const useFridayStore = create((set, get) => ({
     }
   },
 
-  saveMemory: async ({ id, category, content }) => {
+  saveMemory: async ({ id, category, memoryType, content }) => {
     try {
       const response = await apiFetch(id ? `/v1/friday/memory/${encodeURIComponent(id)}` : '/v1/friday/memory', {
         method: id ? 'PATCH' : 'POST',
-        body: JSON.stringify({ category, content })
+        body: JSON.stringify({ category, ...(memoryType ? { memoryType } : {}), content })
       });
       const payload = await safeParseJson(response);
       if (!response.ok || !payload?.data?.memory) throw new Error(payload?.message || 'Unable to save memory.');
@@ -127,6 +128,36 @@ export const useFridayStore = create((set, get) => ({
       return true;
     } catch (error) {
       set({ error: error?.message || 'Unable to save memory.' });
+      return false;
+    }
+  },
+
+  approveMemory: async (id, updates = {}) => {
+    try {
+      const response = await apiFetch(`/v1/friday/memory/${encodeURIComponent(id)}/approve`, {
+        method: 'POST',
+        body: JSON.stringify(updates)
+      });
+      const payload = await safeParseJson(response);
+      if (!response.ok || !payload?.data?.memory) throw new Error(payload?.message || 'Unable to approve memory.');
+      const memory = payload.data.memory;
+      set((state) => ({ memories: [memory, ...state.memories.filter((item) => item.id !== memory.id)] }));
+      return true;
+    } catch (error) {
+      set({ error: error?.message || 'Unable to approve memory.' });
+      return false;
+    }
+  },
+
+  rejectMemory: async (id) => {
+    try {
+      const response = await apiFetch(`/v1/friday/memory/${encodeURIComponent(id)}/reject`, { method: 'POST' });
+      const payload = await safeParseJson(response);
+      if (!response.ok) throw new Error(payload?.message || 'Unable to dismiss memory.');
+      set((state) => ({ memories: state.memories.filter((memory) => memory.id !== id) }));
+      return true;
+    } catch (error) {
+      set({ error: error?.message || 'Unable to dismiss memory.' });
       return false;
     }
   },

@@ -8,6 +8,8 @@ export const logger = pino({
       'req.headers.authorization',
       'req.headers.cookie',
       'req.headers["x-provider-api-key"]',
+      'req.headers["x-gemini-api-key"]',
+      'req.headers["x-openai-api-key"]',
       'req.headers["x-internal-service-token"]',
       '*.password',
       '*.passwordHash',

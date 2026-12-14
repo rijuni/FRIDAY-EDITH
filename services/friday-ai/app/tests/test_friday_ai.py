@@ -20,6 +20,7 @@ settings.GEMINI_API_KEY = None
 from app.core.errors import (
     ProviderAuthenticationException,
     ProviderConfigurationException,
+    ProviderEmbeddingUnsupportedException,
     ProviderModelException,
     ProviderRateLimitException,
     ProviderTimeoutException,
@@ -32,6 +33,9 @@ from app.rag.retriever import retriever
 from app.ingestion.parser import document_parser
 from app.orchestration.router import ModelRouter, router as model_router
 from app.providers.base import NormalizedChunk
+from app.providers.embeddings import EmbeddingRouter, embedding_router
+import app.providers.embeddings as embeddings_mod
+from app.memory.extractor import extract_rule_based_candidates
 from app.providers.http_providers import AnthropicProvider, GeminiProvider, OpenAIProvider
 import app.providers.http_providers as http_providers
 import asyncio
@@ -275,10 +279,10 @@ def test_hybrid_rag_bm25_and_vector_embeddings():
         user_id="usr_dev",
         top_k=2
     )
-    assert len(lexical_res) >= 1
+    assert len(lexical_res) == 1
     assert lexical_res[0]["id"] == "c1"
     assert lexical_res[0]["bm25_score"] > 0
-    assert lexical_res[0]["relevance_score"] > lexical_res[-1]["relevance_score"]
+    assert lexical_res[0]["retrieval_mode"] == "bm25_fallback"
 
     vector_res = retriever.retrieve(
         "login credentials",
@@ -290,6 +294,7 @@ def test_hybrid_rag_bm25_and_vector_embeddings():
     assert len(vector_res) >= 1
     assert vector_res[0]["id"] == "c1"
     assert vector_res[0]["semantic_score"] > 0.8
+    assert vector_res[0]["retrieval_mode"] == "hybrid_dense_bm25"
 
 
 def test_log_redaction():
@@ -671,6 +676,177 @@ def test_forwarded_user_provider_key_supported():
         model_router.resolve_provider = original_resolver
 
 
+def test_embedding_provider_abstraction_and_chat_model_guard():
+    # Reject chat-generation providers & models cleanly
+    for bad_target in [("anthropic", None), ("openai", "gpt-4o"), ("gemini", "gemini-3.8-flash")]:
+        try:
+            embedding_router._candidate_chain(provider=bad_target[0], model=bad_target[1], api_keys={"openai": "sk-test", "gemini": "AIza-test"})
+            raise AssertionError(f"Expected embedding rejection for {bad_target}")
+        except ProviderEmbeddingUnsupportedException:
+            pass
+
+    class FakeResp:
+        def __init__(self, status_code, body):
+            self.status_code = status_code
+            self._body = body
+            self.text = str(body)
+        def json(self):
+            return self._body
+
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+        async def post(self, url, headers=None, json=None):
+            if "generativelanguage.googleapis.com" in url:
+                assert headers["x-goog-api-key"] == "AIza-fake-gemini-key"
+                return FakeResp(200, {"embeddings": [{"values": [3.0, 4.0]} for _ in json["requests"]]})
+            if "api.openai.com" in url:
+                assert headers["Authorization"] == "Bearer sk-fake-openai-key"
+                return FakeResp(200, {"data": [{"index": idx, "embedding": [0.0, 1.0]} for idx, _ in enumerate(json["input"])]})
+            raise AssertionError(f"Unexpected URL {url}")
+
+    orig_client = embeddings_mod.httpx.AsyncClient
+    prev_state = (settings.FRIDAY_AI_PROVIDER, settings.EMBEDDING_PROVIDER, settings.GEMINI_API_KEY, settings.OPENAI_API_KEY)
+    embeddings_mod.httpx.AsyncClient = FakeAsyncClient
+    try:
+        settings.FRIDAY_AI_PROVIDER = "auto"
+        settings.EMBEDDING_PROVIDER = "auto"
+        settings.GEMINI_API_KEY = "AIza-fake-gemini-key"
+        settings.OPENAI_API_KEY = "sk-fake-openai-key"
+
+        res = client.post("/v1/embeddings", headers=INTERNAL_HEADERS, json={"texts": ["hello world"], "task_type": "RETRIEVAL_DOCUMENT"})
+        assert res.status_code == 200
+        body = res.json()["data"]
+        assert body["provider"] == "gemini"
+        assert body["model"] == settings.GEMINI_EMBEDDING_MODEL
+        assert body["dimensions"] == 2
+        assert abs(body["embeddings"][0][0] - 0.6) < 1e-6
+
+        res_openai = client.post(
+            "/v1/embeddings",
+            headers=INTERNAL_HEADERS,
+            json={"texts": ["hello"], "provider": "openai", "model": "text-embedding-3-small"},
+        )
+        assert res_openai.status_code == 200
+        assert res_openai.json()["data"]["provider"] == "openai"
+        assert res_openai.json()["data"]["model"] == "text-embedding-3-small"
+    finally:
+        embeddings_mod.httpx.AsyncClient = orig_client
+        settings.FRIDAY_AI_PROVIDER, settings.EMBEDDING_PROVIDER, settings.GEMINI_API_KEY, settings.OPENAI_API_KEY = prev_state
+
+
+def test_multipage_pdf_chunking_and_rag_reranking_groundedness():
+    from pypdf import PdfWriter
+
+    # Build real 2-page PDF and verify page provenance on chunks
+    content1 = b"BT /F1 12 Tf 72 720 Td (Page one covers billing architecture.) Tj ET"
+    content2 = b"BT /F1 12 Tf 72 720 Td (Page two defines the 90 day retention policy.) Tj ET"
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 7 0 R >>",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        b"<< /Length " + str(len(content1)).encode() + b" >>\nstream\n" + content1 + b"\nendstream",
+        b"<< /Length " + str(len(content2)).encode() + b" >>\nstream\n" + content2 + b"\nendstream",
+    ]
+    pdf = bytearray(b"%PDF-1.4\n")
+    offsets = [0]
+    for index, obj in enumerate(objects, start=1):
+        offsets.append(len(pdf))
+        pdf += f"{index} 0 obj\n".encode() + obj + b"\nendobj\n"
+    xref_offset = len(pdf)
+    pdf += f"xref\n0 {len(objects) + 1}\n".encode() + b"0000000000 65535 f \n"
+    for offset in offsets[1:]:
+        pdf += f"{offset:010d} 00000 n \n".encode()
+    pdf += f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref_offset}\n%%EOF\n".encode()
+
+    parsed = document_parser.parse_content("policy.pdf", bytes(pdf), "application/pdf")
+    assert parsed["page_count"] == 2
+    assert len(parsed["content_sha256"]) == 64
+    assert parsed["chunks"][0]["page_number"] == 1
+    assert parsed["chunks"][1]["page_number"] == 2
+
+    # Metadata filter + exact-phrase rerank + grounded no-evidence notice
+    chunks = [
+        {
+            "id": "p1", "user_id": "usr_test_owner", "knowledge_base_id": "kb1",
+            "source": "Legal/policy.pdf", "title": "policy.pdf", "page_number": 1,
+            "section_label": "Billing", "chunk_index": 0,
+            "text": "Overview of invoices and accounts.", "embedding": [0.2, 0.8]
+        },
+        {
+            "id": "p2", "user_id": "usr_test_owner", "knowledge_base_id": "kb1",
+            "source": "Legal/policy.pdf", "title": "policy.pdf", "page_number": 2,
+            "section_label": "Retention", "chunk_index": 1,
+            "text": "The 90 day retention policy applies to archived audit logs.", "embedding": [0.98, 0.02]
+        },
+    ]
+    hits = retriever.retrieve(
+        "90 day retention policy",
+        chunks,
+        user_id="usr_test_owner",
+        query_embedding=[1.0, 0.0],
+        min_relevance=0.2,
+        filters={"knowledge_base_ids": ["kb1"], "page_number": 2},
+    )
+    assert len(hits) == 1
+    assert hits[0]["id"] == "p2"
+    assert hits[0]["page_number"] == 2
+    assert hits[0]["retrieval_mode"] == "hybrid_dense_bm25"
+
+    # Grounded no-evidence prompt instruction check when KB contains unrelated chunks
+    captured = {}
+    class CaptureProvider:
+        model_id = "test-rag-model"
+        is_mock = False
+        def count_tokens(self, text): return max(1, len(text) // 4)
+        async def generate_stream(self, messages, system_prompt="", temperature=0.7, max_tokens=4096, api_key=None):
+            captured["system_prompt"] = system_prompt
+            yield NormalizedChunk(event="chunk", text="No relevant document evidence was found.")
+            yield NormalizedChunk(event="done")
+
+    orig_resolve = model_router.resolve_provider
+    model_router.resolve_provider = lambda model, api_key=None: CaptureProvider()
+    try:
+        res = client.post(
+            "/v1/chat/stream",
+            headers=INTERNAL_HEADERS,
+            json={
+                "model": "test-rag-model",
+                "messages": [{"role": "user", "content": "What is our quantum orbital fuel mix?"}],
+                "has_knowledge_base": True,
+                "knowledge_chunks": chunks,
+                "query_embedding": [0.0, 0.0],
+                "rag_min_relevance": 0.9,
+            },
+        )
+        assert res.status_code == 200
+        assert "no passages met the relevance threshold" in captured["system_prompt"]
+        assert "do not fabricate document references" in captured["system_prompt"]
+    finally:
+        model_router.resolve_provider = orig_resolve
+
+
+def test_memory_extraction_noise_filtering_and_classification():
+    assert extract_rule_based_candidates("Hi!") == []
+    assert extract_rule_based_candidates("Just for now, format this output as YAML.") == []
+
+    extracted = extract_rule_based_candidates(
+        "I prefer concise bulleted answers. We are working on Friday V1 MySQL migration. Usually I deploy on weekends."
+    )
+    types = {item["memory_type"] for item in extracted}
+    assert "USER_PREFERENCE" in types
+    assert "ONGOING_PROJECT" in types
+    assert "INFERRED_INFO" in types
+    inferred = [item for item in extracted if item["memory_type"] == "INFERRED_INFO"][0]
+    assert inferred["requires_approval"] is True
+
+
 if __name__ == "__main__":
     print("Running F.R.I.D.A.Y. AI Service Tests...")
     test_health_check()
@@ -692,6 +868,9 @@ if __name__ == "__main__":
     test_clamav_scanner_protocol_and_fail_closed()
     test_chat_stream_injects_scoped_retrieval_and_user_memory()
     test_forwarded_user_provider_key_supported()
-    print("All 20 F.R.I.D.A.Y. AI Python tests passed successfully.")
+    test_embedding_provider_abstraction_and_chat_model_guard()
+    test_multipage_pdf_chunking_and_rag_reranking_groundedness()
+    test_memory_extraction_noise_filtering_and_classification()
+    print("All 23 F.R.I.D.A.Y. AI Python tests passed successfully.")
 
 

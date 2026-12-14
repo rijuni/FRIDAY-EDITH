@@ -134,19 +134,32 @@ model Attachment {
 }
 
 model MemoryItem {
-  id                   String   @id @default(cuid())
+  id                   String    @id @default(cuid())
   userId               String
   category             String
-  content              String   @db.LongText
-  confidence           Float    @default(1.0)
+  memoryType           String    @default("USER_FACT") // USER_FACT, USER_PREFERENCE, ONGOING_PROJECT, TEMP_CONTEXT, INFERRED_INFO
+  status               String    @default("APPROVED") // PENDING_APPROVAL, APPROVED, REJECTED
+  content              String    @db.LongText
+  confidence           Float     @default(1.0)
+  importance           Float     @default(0.7)
+  contentHash          String?   @db.VarChar(64)
+  conflictWithId       String?
   sourceConversationId String?
-  createdAt            DateTime @default(now())
-  updatedAt            DateTime @updatedAt
+  embeddingJson        String?   @db.LongText
+  embeddingModel       String?
+  embeddingDims        Int       @default(0)
+  lastAccessedAt       DateTime?
+  accessCount          Int       @default(0)
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
   @@index([category])
+  @@index([userId, status])
+  @@index([userId, memoryType])
+  @@index([userId, contentHash])
 }
 
 model KnowledgeBase {
@@ -156,25 +169,60 @@ model KnowledgeBase {
   description String?  @db.Text
   createdAt   DateTime @default(now())
 
-  user   User            @relation(fields: [userId], references: [id], onDelete: Cascade)
-  chunks DocumentChunk[]
+  user      User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  documents KnowledgeDocument[]
+  chunks    DocumentChunk[]
 
   @@index([userId])
+}
+
+model KnowledgeDocument {
+  id              String   @id @default(cuid())
+  knowledgeBaseId String
+  filename        String
+  mimeType        String
+  sizeBytes       Int      @default(0)
+  contentHash     String?  @db.VarChar(64)
+  pageCount       Int?
+  metadata        String?  @db.LongText
+  status          String   @default("INDEXED") // PROCESSING, INDEXED, FAILED
+  errorMessage    String?  @db.Text
+  version         Int      @default(1)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  knowledgeBase KnowledgeBase   @relation(fields: [knowledgeBaseId], references: [id], onDelete: Cascade)
+  chunks        DocumentChunk[]
+
+  @@unique([knowledgeBaseId, filename])
+  @@index([knowledgeBaseId, contentHash])
+  @@index([knowledgeBaseId, status])
 }
 
 model DocumentChunk {
   id              String   @id @default(cuid())
   knowledgeBaseId String
+  documentId      String?
   title           String?
   content         String   @db.LongText
   tokenCount      Int      @default(0)
   chunkIndex      Int      @default(0)
+  pageNumber      Int?
+  sectionLabel    String?
+  charStart       Int      @default(0)
+  charEnd         Int      @default(0)
   metadata        String?  @db.LongText
+  embeddingJson   String?  @db.LongText
+  embeddingModel  String?
+  embeddingDims   Int      @default(0)
   createdAt       DateTime @default(now())
 
-  knowledgeBase KnowledgeBase @relation(fields: [knowledgeBaseId], references: [id], onDelete: Cascade)
+  knowledgeBase KnowledgeBase      @relation(fields: [knowledgeBaseId], references: [id], onDelete: Cascade)
+  document      KnowledgeDocument? @relation(fields: [documentId], references: [id], onDelete: Cascade)
 
   @@index([knowledgeBaseId])
+  @@index([documentId])
+  @@index([knowledgeBaseId, title])
 }
 
 model IntegrationConnection {

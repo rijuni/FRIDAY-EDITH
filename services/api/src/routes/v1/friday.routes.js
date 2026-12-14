@@ -59,7 +59,9 @@ const sendMessageSchema = {
       model: z.string().trim().min(1).max(100).optional(),
       temperature: z.number().min(0).max(2).optional(),
       systemPrompt: z.string().trim().max(8000).optional(),
-      attachmentIds: z.array(z.string().min(1).max(64)).max(5).optional()
+      attachmentIds: z.array(z.string().min(1).max(64)).max(5).optional(),
+      knowledgeBaseIds: z.array(z.string().min(1).max(64)).max(20).optional(),
+      ragTopK: z.number().int().min(1).max(20).optional()
     })
     .strict()
 };
@@ -125,15 +127,43 @@ const deleteKnowledgeDocumentSchema = {
 };
 const memoryIdSchema = { params: z.object({ id: z.string().min(1).max(64) }) };
 const memoryCategory = z.enum(['user_preference', 'project_context', 'coding_style', 'personal_fact']);
+const memoryTypeEnum = z.enum(['USER_FACT', 'USER_PREFERENCE', 'ONGOING_PROJECT', 'TEMP_CONTEXT', 'INFERRED_INFO']);
+const memoryStatusEnum = z.enum(['PENDING_APPROVAL', 'APPROVED', 'REJECTED']);
+const listMemoriesSchema = {
+  query: z.object({
+    q: z.string().trim().max(500).optional(),
+    status: memoryStatusEnum.optional(),
+    memoryType: memoryTypeEnum.optional()
+  })
+};
 const createMemorySchema = {
-  body: z.object({ category: memoryCategory, content: z.string().trim().min(1).max(2000) }).strict()
+  body: z.object({
+    category: memoryCategory,
+    memoryType: memoryTypeEnum.optional(),
+    content: z.string().trim().min(1).max(2000),
+    importance: z.number().min(0).max(1).optional(),
+    confidence: z.number().min(0).max(1).optional(),
+    status: z.enum(['APPROVED', 'PENDING_APPROVAL']).optional(),
+    sourceConversationId: z.string().min(1).max(64).optional()
+  }).strict()
 };
 const updateMemorySchema = {
   params: z.object({ id: z.string().min(1).max(64) }),
   body: z.object({
     category: memoryCategory.optional(),
+    memoryType: memoryTypeEnum.optional(),
+    content: z.string().trim().min(1).max(2000).optional(),
+    importance: z.number().min(0).max(1).optional(),
+    status: memoryStatusEnum.optional()
+  }).strict().refine((value) => Object.keys(value).length > 0)
+};
+const approveMemorySchema = {
+  params: z.object({ id: z.string().min(1).max(64) }),
+  body: z.object({
+    category: memoryCategory.optional(),
+    memoryType: memoryTypeEnum.optional(),
     content: z.string().trim().min(1).max(2000).optional()
-  }).strict().refine((value) => value.category !== undefined || value.content !== undefined)
+  }).strict().optional()
 };
 
 fridayRouter.get('/status', fridayController.getRuntimeStatus);
@@ -172,9 +202,11 @@ fridayRouter.delete(
   '/knowledge-bases/:id/documents', validate(deleteKnowledgeDocumentSchema),
   fridayController.deleteKnowledgeDocument
 );
-fridayRouter.get('/memory', fridayController.listMemories);
+fridayRouter.get('/memory', validate(listMemoriesSchema), fridayController.listMemories);
 fridayRouter.post('/memory', validate(createMemorySchema), fridayController.createMemory);
 fridayRouter.patch('/memory/:id', validate(updateMemorySchema), fridayController.updateMemory);
+fridayRouter.post('/memory/:id/approve', validate(approveMemorySchema), fridayController.approveMemory);
+fridayRouter.post('/memory/:id/reject', validate(memoryIdSchema), fridayController.rejectMemory);
 fridayRouter.delete('/memory/:id', validate(memoryIdSchema), fridayController.deleteMemory);
 fridayRouter.post(
   '/conversations/:id/messages',

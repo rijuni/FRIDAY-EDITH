@@ -40,6 +40,26 @@ def _safe_error_hint(body_text: str) -> str:
     return body_text[:600].lower()
 
 
+def classify_http_status_error(provider_name: str, model_id: str, status_code: int, body_text: str = "") -> None:
+    """Map upstream HTTP failure status codes to typed provider exceptions without exposing credentials."""
+    hint = _safe_error_hint(body_text)
+    if status_code in (401, 403):
+        raise ProviderAuthenticationException(provider_name)
+    if status_code == 429 or (
+        status_code == 400
+        and ("credit balance" in hint or "insufficient_quota" in hint or "quota" in hint or "billing" in hint)
+    ):
+        raise ProviderRateLimitException(provider_name)
+    if status_code == 404 or (
+        status_code == 400
+        and ("model" in hint or "not found" in hint or "not supported" in hint or "invalid argument" in hint)
+    ):
+        raise ProviderModelException(provider_name, model_id)
+    if status_code == 400 and ("api key" in hint or "api_key_invalid" in hint or "invalid x-api-key" in hint):
+        raise ProviderAuthenticationException(provider_name)
+    raise ProviderUnavailableException(provider_name)
+
+
 class HttpProvider(BaseProvider):
     provider_name = "provider"
 
@@ -50,22 +70,7 @@ class HttpProvider(BaseProvider):
         return max(1, (len(text) + 3) // 4)
 
     def _raise_for_http_status(self, status_code: int, body_text: str = "") -> None:
-        hint = _safe_error_hint(body_text)
-        if status_code in (401, 403):
-            raise ProviderAuthenticationException(self.provider_name)
-        if status_code == 429 or (
-            status_code == 400
-            and ("credit balance" in hint or "insufficient_quota" in hint or "quota" in hint or "billing" in hint)
-        ):
-            raise ProviderRateLimitException(self.provider_name)
-        if status_code == 404 or (
-            status_code == 400
-            and ("model" in hint or "not found" in hint or "not supported" in hint or "invalid argument" in hint)
-        ):
-            raise ProviderModelException(self.provider_name, self.model_id)
-        if status_code == 400 and ("api key" in hint or "api_key_invalid" in hint or "invalid x-api-key" in hint):
-            raise ProviderAuthenticationException(self.provider_name)
-        raise ProviderUnavailableException(self.provider_name)
+        classify_http_status_error(self.provider_name, self.model_id, status_code, body_text)
 
     def _classify_stream_error(self, error_obj: object) -> None:
         text = json.dumps(error_obj).lower() if isinstance(error_obj, dict) else str(error_obj).lower()

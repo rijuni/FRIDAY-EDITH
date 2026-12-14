@@ -96,7 +96,7 @@ describe('Frontend F.R.I.D.A.Y. Modals, Voice Controls & Ingestion Boundaries', 
     assert.match(html, /Submit Support or Bug Report/);
   });
 
-  it('FridayMemoryModal renders user memory list and categories', async () => {
+  it('FridayMemoryModal renders user memory list, categories, and semantic search controls', async () => {
     const FridayMemoryModal = await loadJsxComponent(
       'features/friday/components/FridayMemoryModal.jsx',
       'FridayMemoryModal'
@@ -112,6 +112,7 @@ describe('Frontend F.R.I.D.A.Y. Modals, Voice Controls & Ingestion Boundaries', 
     assert.match(html, /role="dialog"/);
     assert.match(html, /Friday Memory/);
     assert.match(html, /User preference/);
+    assert.match(html, /Search memories semantically/);
     assert.match(html, /Add/);
   });
 

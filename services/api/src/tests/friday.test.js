@@ -50,10 +50,25 @@ test('F.R.I.D.A.Y. API: Conversation CRUD, ownership isolation, SSE proxy auth, 
         return;
       }
 
-      try {
-        observedChatPayload = JSON.parse(rawBody || '{}');
-      } catch {
-        observedChatPayload = null;
+      if (req.url === '/v1/embeddings' && req.method === 'POST') {
+        res.writeHead(503, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ status: 'error', errorCode: 'PROVIDER_NOT_CONFIGURED', message: 'Offline mock fallback' }));
+        return;
+      }
+
+      if (req.url === '/v1/memory/extract' && req.method === 'POST') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ status: 'success', data: { candidates: [] } }));
+        return;
+      }
+
+      if (req.url === '/v1/chat/stream') {
+        observedUpstreamHeaders = req.headers;
+        try {
+          observedChatPayload = JSON.parse(rawBody || '{}');
+        } catch {
+          observedChatPayload = null;
+        }
       }
 
       if (req.url === '/v1/chat/stream' && failRetryOnce && observedChatPayload?.messages?.at(-1)?.content?.includes('Retry after temporary provider outage')) {
@@ -386,6 +401,18 @@ test('F.R.I.D.A.Y. API: Token usage tracking, auth failure strictness, and grace
         return;
       }
 
+      if (req.url === '/v1/embeddings' && req.method === 'POST') {
+        res.writeHead(503, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ status: 'error', errorCode: 'PROVIDER_NOT_CONFIGURED', message: 'Offline' }));
+        return;
+      }
+
+      if (req.url === '/v1/memory/extract' && req.method === 'POST') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ status: 'success', data: { candidates: [] } }));
+        return;
+      }
+
       const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
       observedModels.push(body.model);
 
@@ -479,6 +506,222 @@ test('F.R.I.D.A.Y. API: Token usage tracking, auth failure strictness, and grace
     else process.env.FRIDAY_AI_SERVICE_URL = previousAiUrl;
     if (ownerId) await prisma.user.deleteMany({ where: { id: ownerId } });
     fakeUpstream.close();
+    server.close();
+  }
+});
+
+test('F.R.I.D.A.Y. Phase 2: Semantic memory approval/dedup, embedding persistence, KB duplicate/re-index, and RAG isolation', async () => {
+  const server = app.listen(0);
+  const port = server.address().port;
+  const baseUrl = `http://localhost:${port}/v1/friday`;
+
+  let embedCallCount = 0;
+  let lastChatBody = null;
+  let versionCounter = 1;
+  const phase2Upstream = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      const raw = Buffer.concat(chunks).toString('utf8') || '{}';
+      const json = (() => { try { return JSON.parse(raw); } catch { return {}; } })();
+
+      if (req.url === '/v1/embeddings' && req.method === 'POST') {
+        embedCallCount += 1;
+        const vectors = (json.texts || []).map((t) => {
+          const low = String(t).toLowerCase();
+          if (low.includes('kubernetes') || low.includes('helm') || low.includes('cluster')) return [0.95, 0.05, 0.0];
+          if (low.includes('postgres') || low.includes('mysql') || low.includes('database')) return [0.05, 0.95, 0.0];
+          return [0.0, 0.05, 0.95];
+        });
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          status: 'success',
+          data: { provider: 'gemini', model: 'gemini-embedding-001', dimensions: 3, is_mock: false, embeddings: vectors }
+        }));
+        return;
+      }
+
+      if (req.url === '/v1/documents/parse' && req.method === 'POST') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        const content = versionCounter === 1
+          ? 'Cluster deployment guide using Kubernetes and Helm charts.'
+          : 'Updated cluster guide using Kubernetes, Helm charts, and canary rollouts.';
+        res.end(JSON.stringify({
+          status: 'success',
+          data: {
+            filename: 'ops.pdf',
+            mime_type: 'application/pdf',
+            total_chars: content.length,
+            total_bytes: 512,
+            page_count: versionCounter === 1 ? 2 : 3,
+            content_sha256: versionCounter === 1 ? 'a'.repeat(64) : 'b'.repeat(64),
+            metadata: { page_count: versionCounter === 1 ? 2 : 3 },
+            chunk_count: 1,
+            chunks: [{
+              chunk_index: 0,
+              text: content,
+              char_count: content.length,
+              token_count: 14,
+              page_number: 2,
+              section_label: 'Deployment',
+              char_start: 0,
+              char_end: content.length
+            }]
+          }
+        }));
+        return;
+      }
+
+      if (req.url === '/v1/memory/extract' && req.method === 'POST') {
+        const msg = String(json.user_message || '');
+        const candidates = [];
+        if (msg.includes('MySQL 8.4')) {
+          candidates.push({
+            memory_type: 'ONGOING_PROJECT',
+            category: 'project_context',
+            content: 'Building F.R.I.D.A.Y. on MySQL 8.4 database backend',
+            confidence: 0.94,
+            importance: 0.85,
+            requires_approval: false
+          });
+        }
+        if (msg.includes('weekends')) {
+          candidates.push({
+            memory_type: 'INFERRED_INFO',
+            category: 'personal_fact',
+            content: 'Usually deploys production workloads on weekends',
+            confidence: 0.68,
+            importance: 0.6,
+            requires_approval: true
+          });
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ status: 'success', data: { candidates } }));
+        return;
+      }
+
+      if (req.url === '/v1/chat/stream' && req.method === 'POST') {
+        lastChatBody = json;
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        res.write('event: citations\ndata: {"event":"citations","metadata":{"citations":[{"id":"c1","source":"Infra/ops.pdf","title":"ops.pdf","knowledgeBaseId":"kb","chunkIndex":0,"pageNumber":2,"label":"S1"}]}}\n\n');
+        res.write('event: chunk\ndata: {"event":"chunk","text":"Deployment uses Helm charts [S1].","metadata":{"is_mock":false,"model":"gemini-3.8-flash","provider":"gemini"}}\n\n');
+        res.write('event: done\ndata: {"event":"done","text":"","metadata":{"is_mock":false,"model":"gemini-3.8-flash","provider":"gemini","total_tokens":30}}\n\n');
+        res.end();
+        return;
+      }
+
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ status: 'success', data: {} }));
+    });
+  });
+
+  await new Promise((resolve) => phase2Upstream.listen(0, '127.0.0.1', resolve));
+  const aiPort = phase2Upstream.address().port;
+  const previousAiUrl = process.env.FRIDAY_AI_SERVICE_URL;
+  process.env.FRIDAY_AI_SERVICE_URL = `http://127.0.0.1:${aiPort}`;
+
+  const userIds = [];
+  try {
+    const owner = await authService.register({ email: `p2_owner_${Date.now()}@friday.corp`, password: 'Phase2Password123!', name: 'P2 Owner' });
+    const other = await authService.register({ email: `p2_other_${Date.now()}@friday.corp`, password: 'Phase2Password123!', name: 'P2 Other' });
+    userIds.push(owner.user.id, other.user.id);
+    const hdrA = { 'Content-Type': 'application/json', Authorization: `Bearer ${owner.tokens.accessToken}` };
+    const hdrB = { 'Content-Type': 'application/json', Authorization: `Bearer ${other.tokens.accessToken}` };
+
+    // 1. KB ingestion with embeddings, duplicate SHA-256 detection, and versioned re-indexing
+    const kb = (await (await fetch(`${baseUrl}/knowledge-bases`, { method: 'POST', headers: hdrA, body: JSON.stringify({ name: 'Infra' }) })).json()).data.knowledgeBase;
+
+    const firstUp = await fetch(`${baseUrl}/knowledge-bases/${kb.id}/documents`, {
+      method: 'POST', headers: hdrA,
+      body: JSON.stringify({ filename: 'ops.pdf', mimeType: 'application/pdf', content: 'JVBERi0xLjQK', encoding: 'base64' })
+    });
+    assert.equal(firstUp.status, 201);
+    const firstDoc = (await firstUp.json()).data.document;
+    assert.equal(firstDoc.embeddingModel, 'gemini-embedding-001');
+    assert.equal(firstDoc.pageCount, 2);
+
+    const dupUp = await fetch(`${baseUrl}/knowledge-bases/${kb.id}/documents`, {
+      method: 'POST', headers: hdrA,
+      body: JSON.stringify({ filename: 'ops.pdf', mimeType: 'application/pdf', content: 'JVBERi0xLjQK', encoding: 'base64' })
+    });
+    assert.equal(dupUp.status, 200);
+    assert.equal((await dupUp.json()).data.document.deduplicated, true);
+
+    versionCounter = 2;
+    const reindexUp = await fetch(`${baseUrl}/knowledge-bases/${kb.id}/documents`, {
+      method: 'POST', headers: hdrA,
+      body: JSON.stringify({ filename: 'ops.pdf', mimeType: 'application/pdf', content: 'JVBERi0xLjUK', encoding: 'base64' })
+    });
+    assert.equal(reindexUp.status, 201);
+    const reindexedDoc = (await reindexUp.json()).data.document;
+    assert.equal(reindexedDoc.reindexed, true);
+    assert.equal(reindexedDoc.version, 2);
+
+    // 2. Semantic memory dedup + inferred approval gating + isolation
+    const mem1 = await fetch(`${baseUrl}/memory`, {
+      method: 'POST', headers: hdrA,
+      body: JSON.stringify({ category: 'project_context', content: 'Kubernetes orchestration on production cluster' })
+    });
+    assert.equal(mem1.status, 201);
+
+    const memDup = await fetch(`${baseUrl}/memory`, {
+      method: 'POST', headers: hdrA,
+      body: JSON.stringify({ category: 'project_context', content: 'Kubernetes orchestration on production cluster' })
+    });
+    assert.equal(memDup.status, 200);
+    assert.equal((await memDup.json()).data.deduplicated, true);
+
+    // 3. Chat turn runs semantic RAG + auto extraction
+    const conv = (await (await fetch(`${baseUrl}/conversations`, { method: 'POST', headers: hdrA, body: JSON.stringify({}) })).json()).data.conversation;
+    const chatRes = await fetch(`${baseUrl}/conversations/${conv.id}/messages`, {
+      method: 'POST', headers: hdrA,
+      body: JSON.stringify({ content: 'We use MySQL 8.4 database and usually deploy on weekends. How are rollouts done?' })
+    });
+    assert.equal(chatRes.status, 200);
+    await chatRes.text();
+
+    // Unfiltered semantic RAG candidate forwarding + page provenance + approved-only memories
+    assert.ok(lastChatBody.query_embedding?.length === 3);
+    assert.equal(lastChatBody.knowledge_chunks[0].page_number, 2);
+    assert.equal(lastChatBody.knowledge_chunks[0].embedding.length, 3);
+    assert.ok(embedCallCount >= 2);
+
+    const allMemories = (await (await fetch(`${baseUrl}/memory`, { headers: hdrA })).json()).data.memories;
+    const inferredPending = allMemories.find((m) => m.memoryType === 'INFERRED_INFO');
+    assert.ok(inferredPending, 'Expected inferred memory candidate from turn');
+    assert.equal(inferredPending.status, 'PENDING_APPROVAL');
+
+    // Other user cannot approve owner's pending memory
+    const crossApprove = await fetch(`${baseUrl}/memory/${inferredPending.id}/approve`, { method: 'POST', headers: hdrB, body: JSON.stringify({}) });
+    assert.equal(crossApprove.status, 404);
+
+    // Owner confirms with edit -> becomes APPROVED
+    const okApprove = await fetch(`${baseUrl}/memory/${inferredPending.id}/approve`, {
+      method: 'POST', headers: hdrA,
+      body: JSON.stringify({ content: 'Deploys production updates on weekends' })
+    });
+    assert.equal(okApprove.status, 200);
+    assert.equal((await okApprove.json()).data.memory.status, 'APPROVED');
+
+    // Semantic search endpoint ranks matching memories cleanly
+    const searchRes = await fetch(`${baseUrl}/memory?q=${encodeURIComponent('cluster helm')}`, { headers: hdrA });
+    assert.equal(searchRes.status, 200);
+    const rankedMems = (await searchRes.json()).data.memories;
+    assert.ok(rankedMems.length >= 1);
+    assert.ok(rankedMems[0].content.includes('Kubernetes'));
+
+    // Document deletion cascades indexed chunks cleanly
+    const delDoc = await fetch(`${baseUrl}/knowledge-bases/${kb.id}/documents`, {
+      method: 'DELETE', headers: hdrA, body: JSON.stringify({ filename: 'ops.pdf' })
+    });
+    assert.equal(delDoc.status, 200);
+    const remainingChunks = await prisma.documentChunk.count({ where: { knowledgeBaseId: kb.id } });
+    assert.equal(remainingChunks, 0);
+  } finally {
+    if (previousAiUrl === undefined) delete process.env.FRIDAY_AI_SERVICE_URL;
+    else process.env.FRIDAY_AI_SERVICE_URL = previousAiUrl;
+    if (userIds.length) await prisma.user.deleteMany({ where: { id: { in: userIds } } });
+    phase2Upstream.close();
     server.close();
   }
 });

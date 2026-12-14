@@ -145,7 +145,13 @@ export function FridayKnowledgeModal({ isOpen, onClose }) {
       const payload = await safeParseJson(response);
       if (!response.ok) throw new Error(payload?.message || 'Unable to index this document.');
       const document = payload?.data?.document;
-      setStatus(`Indexed ${document?.filename || file.name} into ${document?.chunkCount ?? 0} searchable sections.`);
+      if (document?.deduplicated) {
+        setStatus(`Already indexed (${document.filename} matched existing content checksum).`);
+      } else if (document?.reindexed) {
+        setStatus(`Re-indexed ${document.filename} (v${document.version || 2}) into ${document.chunkCount ?? 0} sections.`);
+      } else {
+        setStatus(`Indexed ${document?.filename || file.name} into ${document?.chunkCount ?? 0} searchable sections.`);
+      }
       await Promise.all([loadDocuments(selectedId), loadBases()]);
     } catch (uploadError) {
       setError(uploadError?.message || `Unable to index ${file.name}.`);
@@ -219,7 +225,20 @@ export function FridayKnowledgeModal({ isOpen, onClose }) {
                   {documents.map((document) => (
                     <div key={document.filename} className="flex items-center gap-2 rounded-lg px-2 py-2 hover:bg-white/5">
                       <FileText className="h-4 w-4 shrink-0 text-cyan-200" />
-                      <div className="min-w-0 flex-1"><p className="truncate text-xs text-slate-100">{document.filename}</p><p className="text-[10px] text-slate-500">{document.chunkCount} sections indexed</p></div>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <p className="truncate text-xs text-slate-100">{document.filename}</p>
+                          {document.status === 'FAILED' ? (
+                            <span className="rounded bg-red-500/20 px-1.5 py-0.5 text-[9px] text-red-300">Failed</span>
+                          ) : document.version > 1 ? (
+                            <span className="rounded bg-cyan-500/15 px-1.5 py-0.5 text-[9px] text-cyan-200">v{document.version}</span>
+                          ) : null}
+                        </div>
+                        <p className="text-[10px] text-slate-500">
+                          {document.pageCount ? `${document.pageCount} pages · ` : ''}
+                          {document.chunkCount} sections indexed
+                        </p>
+                      </div>
                       <button type="button" onClick={() => handleDeleteDocument(document.filename)} aria-label={`Remove ${document.filename}`} title="Remove document" className="rounded-lg p-1.5 text-slate-500 hover:bg-red-500/15 hover:text-red-300"><Trash2 className="h-3.5 w-3.5" /></button>
                     </div>
                   ))}

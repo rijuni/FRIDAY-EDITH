@@ -4,6 +4,19 @@ import { config } from '../config/index.js';
 import { assertOwnership } from '../middleware/authorize.js';
 import { auditService } from '../modules/audit/audit.service.js';
 import { providerKeyService } from '../modules/secrets/providerKey.service.js';
+import {
+  indexKnowledgeDocument,
+  resolveUserEmbeddingHeaders,
+  selectRagCandidates
+} from '../modules/knowledge/knowledge.service.js';
+import {
+  approveOrRejectMemory,
+  createMemoryWithSemantics,
+  extractMemoriesFromTurn,
+  listAndSearchMemories,
+  retrieveRelevantMemories,
+  updateMemoryWithSemantics
+} from '../modules/memory/memory.service.js';
 import { logger } from '../utils/logger.js';
 
 const SUPPORTED_DOCUMENT_MIME_TYPES = new Set([
@@ -621,6 +634,31 @@ export async function listKnowledgeDocuments(req, res, next) {
       select: { id: true }
     });
     if (!knowledgeBase) return res.status(404).json({ status: 'fail', statusCode: 404, message: 'Knowledge base not found' });
+
+    const kbDocs = await prisma.knowledgeDocument.findMany({
+      where: { knowledgeBaseId: knowledgeBase.id },
+      orderBy: [{ updatedAt: 'desc' }, { filename: 'asc' }],
+      include: { _count: { select: { chunks: true } } }
+    });
+
+    if (kbDocs.length > 0) {
+      const documents = kbDocs.map((doc) => ({
+        id: doc.id,
+        filename: doc.filename,
+        mimeType: doc.mimeType,
+        sizeBytes: doc.sizeBytes,
+        contentHash: doc.contentHash,
+        pageCount: doc.pageCount,
+        status: doc.status,
+        errorMessage: doc.errorMessage,
+        version: doc.version,
+        chunkCount: doc._count.chunks,
+        createdAt: doc.createdAt,
+        updatedAt: doc.updatedAt
+      }));
+      return res.status(200).json({ status: 'success', data: { documents } });
+    }
+
     const chunks = await prisma.documentChunk.findMany({
       where: { knowledgeBaseId: knowledgeBase.id },
       select: { title: true, chunkIndex: true, tokenCount: true, createdAt: true },
@@ -629,7 +667,7 @@ export async function listKnowledgeDocuments(req, res, next) {
     });
     const byTitle = new Map();
     for (const chunk of chunks) {
-      const doc = byTitle.get(chunk.title) || { filename: chunk.title, chunkCount: 0, createdAt: chunk.createdAt };
+      const doc = byTitle.get(chunk.title) || { filename: chunk.title, status: 'INDEXED', chunkCount: 0, createdAt: chunk.createdAt };
       doc.chunkCount += 1;
       if (chunk.createdAt > doc.createdAt) doc.createdAt = chunk.createdAt;
       byTitle.set(chunk.title, doc);
@@ -645,36 +683,38 @@ export async function ingestKnowledgeDocument(req, res, next) {
     });
     if (!knowledgeBase) return res.status(404).json({ status: 'fail', statusCode: 404, message: 'Knowledge base not found' });
     const parsed = await parseUploadedText({ req, ...req.body });
-    const chunks = (parsed.chunks || []).filter((item) => typeof item.text === 'string' && item.text.trim());
-    await prisma.$transaction(async (tx) => {
-      await tx.documentChunk.deleteMany({ where: { knowledgeBaseId: knowledgeBase.id, title: parsed.filename } });
-      if (chunks.length) {
-        await tx.documentChunk.createMany({
-          data: chunks.map((chunk) => ({
-            knowledgeBaseId: knowledgeBase.id,
-            title: parsed.filename,
-            content: chunk.text,
-            tokenCount: Math.max(1, Math.ceil(chunk.text.length / 4)),
-            chunkIndex: chunk.chunk_index,
-            metadata: JSON.stringify({ mimeType: parsed.mime_type, totalChars: parsed.total_chars })
-          }))
-        });
-      }
-    });
     const fileSizeBytes = parsed.total_bytes || (req.body.encoding === 'base64'
       ? Buffer.from(req.body.content, 'base64').length
       : Buffer.byteLength(req.body.content, 'utf8'));
+    const indexed = await indexKnowledgeDocument({
+      req,
+      knowledgeBaseId: knowledgeBase.id,
+      parsed,
+      sizeBytes: fileSizeBytes
+    });
     await auditService.logEvent({
       action: 'KNOWLEDGE_DOCUMENT_INGESTED', userId: req.user.id,
       resourceType: 'KNOWLEDGE_BASE', resourceId: knowledgeBase.id,
-      details: { filename: parsed.filename, chunkCount: chunks.length, sizeBytes: fileSizeBytes, malwareScan: parsed.malware_scan },
+      details: {
+        filename: parsed.filename,
+        chunkCount: indexed.document.chunkCount,
+        sizeBytes: fileSizeBytes,
+        deduplicated: indexed.deduplicated,
+        reindexed: indexed.reindexed,
+        malwareScan: parsed.malware_scan
+      },
       ip: req.ip
     });
-    res.status(201).json({
+    res.status(indexed.deduplicated ? 200 : 201).json({
       status: 'success',
-      data: { document: { filename: parsed.filename, mimeType: parsed.mime_type, sizeBytes: fileSizeBytes, chunkCount: chunks.length, malwareScan: parsed.malware_scan } }
+      data: { document: indexed.document }
     });
-  } catch (error) { next(error); }
+  } catch (error) {
+    if (error?.statusCode && !res.headersSent) {
+      return res.status(error.statusCode).json({ status: 'error', statusCode: error.statusCode, errorCode: error.errorCode, message: error.message });
+    }
+    next(error);
+  }
 }
 
 export async function ingestKnowledgeDocumentStream(req, res, next) {
@@ -702,31 +742,28 @@ export async function ingestKnowledgeDocumentStream(req, res, next) {
     }
 
     const parsed = await parseStreamedDocument(req, { filename, mimeType, signal: abortController.signal });
-    const chunks = (parsed.chunks || []).filter((item) => typeof item.text === 'string' && item.text.trim());
-    await prisma.$transaction(async (tx) => {
-      await tx.documentChunk.deleteMany({ where: { knowledgeBaseId: knowledgeBase.id, title: parsed.filename } });
-      if (chunks.length) {
-        await tx.documentChunk.createMany({
-          data: chunks.map((chunk) => ({
-            knowledgeBaseId: knowledgeBase.id,
-            title: parsed.filename,
-            content: chunk.text,
-            tokenCount: Math.max(1, Math.ceil(chunk.text.length / 4)),
-            chunkIndex: chunk.chunk_index,
-            metadata: JSON.stringify({ mimeType: parsed.mime_type, totalChars: parsed.total_chars })
-          }))
-        });
-      }
+    const indexed = await indexKnowledgeDocument({
+      req,
+      knowledgeBaseId: knowledgeBase.id,
+      parsed,
+      sizeBytes: parsed.total_bytes || 0
     });
     await auditService.logEvent({
       action: 'KNOWLEDGE_DOCUMENT_INGESTED', userId: req.user.id,
       resourceType: 'KNOWLEDGE_BASE', resourceId: knowledgeBase.id,
-      details: { filename: parsed.filename, chunkCount: chunks.length, sizeBytes: parsed.total_bytes, malwareScan: parsed.malware_scan },
+      details: {
+        filename: parsed.filename,
+        chunkCount: indexed.document.chunkCount,
+        sizeBytes: parsed.total_bytes,
+        deduplicated: indexed.deduplicated,
+        reindexed: indexed.reindexed,
+        malwareScan: parsed.malware_scan
+      },
       ip: req.ip
     });
-    res.status(201).json({
+    res.status(indexed.deduplicated ? 200 : 201).json({
       status: 'success',
-      data: { document: { filename: parsed.filename, mimeType: parsed.mime_type, sizeBytes: parsed.total_bytes, chunkCount: chunks.length, malwareScan: parsed.malware_scan } }
+      data: { document: indexed.document }
     });
   } catch (error) {
     if (error?.name === 'AbortError' && !res.writableEnded) {
@@ -754,18 +791,29 @@ export async function deleteKnowledgeDocument(req, res, next) {
       where: { id: req.params.id, userId: req.user.id }, select: { id: true }
     });
     if (!knowledgeBase) return res.status(404).json({ status: 'fail', statusCode: 404, message: 'Knowledge base not found' });
-    const result = await prisma.documentChunk.deleteMany({
-      where: { knowledgeBaseId: knowledgeBase.id, title: req.params.filename }
+    const filename = req.body?.filename || req.params?.filename;
+    const deletedCount = await prisma.$transaction(async (tx) => {
+      const chunkRes = await tx.documentChunk.deleteMany({
+        where: { knowledgeBaseId: knowledgeBase.id, title: filename }
+      });
+      const docRes = await tx.knowledgeDocument.deleteMany({
+        where: { knowledgeBaseId: knowledgeBase.id, filename }
+      });
+      return chunkRes.count + docRes.count;
     });
-    if (!result.count) return res.status(404).json({ status: 'fail', statusCode: 404, message: 'Document not found' });
+    if (!deletedCount) return res.status(404).json({ status: 'fail', statusCode: 404, message: 'Document not found' });
     res.status(200).json({ status: 'success', message: 'Document and indexed chunks deleted' });
   } catch (error) { next(error); }
 }
 
 export async function listMemories(req, res, next) {
   try {
-    const memories = await prisma.memoryItem.findMany({
-      where: { userId: req.user.id }, orderBy: { updatedAt: 'desc' }, take: 100
+    const memories = await listAndSearchMemories({
+      userId: req.user.id,
+      query: req.query?.q || '',
+      status: req.query?.status || null,
+      memoryType: req.query?.memoryType || null,
+      requestId: req.id || ''
     });
     res.status(200).json({ status: 'success', data: { memories } });
   } catch (error) { next(error); }
@@ -773,22 +821,70 @@ export async function listMemories(req, res, next) {
 
 export async function createMemory(req, res, next) {
   try {
-    const memory = await prisma.memoryItem.create({
-      data: { userId: req.user.id, category: req.body.category, content: req.body.content }
+    const result = await createMemoryWithSemantics({
+      userId: req.user.id,
+      category: req.body.category,
+      memoryType: req.body.memoryType,
+      content: req.body.content,
+      importance: req.body.importance,
+      confidence: req.body.confidence,
+      status: req.body.status,
+      sourceConversationId: req.body.sourceConversationId || null,
+      requestId: req.id || ''
     });
-    res.status(201).json({ status: 'success', data: { memory } });
+    if (result.ignored) {
+      return res.status(400).json({ status: 'fail', statusCode: 400, message: result.reason });
+    }
+    res.status(result.deduplicated ? 200 : 201).json({
+      status: 'success',
+      data: { memory: result.memory, deduplicated: result.deduplicated, conflict: result.conflict }
+    });
   } catch (error) { next(error); }
 }
 
 export async function updateMemory(req, res, next) {
   try {
-    const result = await prisma.memoryItem.updateMany({
-      where: { id: req.params.id, userId: req.user.id },
-      data: { ...(req.body.category ? { category: req.body.category } : {}), ...(req.body.content ? { content: req.body.content } : {}) }
+    const memory = await updateMemoryWithSemantics({
+      userId: req.user.id,
+      id: req.params.id,
+      category: req.body.category,
+      memoryType: req.body.memoryType,
+      content: req.body.content,
+      importance: req.body.importance,
+      status: req.body.status,
+      requestId: req.id || ''
     });
-    if (!result.count) return res.status(404).json({ status: 'fail', statusCode: 404, message: 'Memory not found' });
-    const memory = await prisma.memoryItem.findFirst({ where: { id: req.params.id, userId: req.user.id } });
+    if (!memory) return res.status(404).json({ status: 'fail', statusCode: 404, message: 'Memory not found' });
     res.status(200).json({ status: 'success', data: { memory } });
+  } catch (error) { next(error); }
+}
+
+export async function approveMemory(req, res, next) {
+  try {
+    const memory = await approveOrRejectMemory({
+      userId: req.user.id,
+      id: req.params.id,
+      action: 'approve',
+      category: req.body?.category,
+      memoryType: req.body?.memoryType,
+      content: req.body?.content,
+      requestId: req.id || ''
+    });
+    if (!memory) return res.status(404).json({ status: 'fail', statusCode: 404, message: 'Memory not found' });
+    res.status(200).json({ status: 'success', data: { memory } });
+  } catch (error) { next(error); }
+}
+
+export async function rejectMemory(req, res, next) {
+  try {
+    const result = await approveOrRejectMemory({
+      userId: req.user.id,
+      id: req.params.id,
+      action: 'reject',
+      requestId: req.id || ''
+    });
+    if (!result) return res.status(404).json({ status: 'fail', statusCode: 404, message: 'Memory not found' });
+    res.status(200).json({ status: 'success', message: 'Memory suggestion dismissed' });
   } catch (error) { next(error); }
 }
 
@@ -928,7 +1024,15 @@ export async function sendMessage(req, res, next) {
   res.on('close', handleClientClose);
 
   try {
-    const { content, model, temperature, systemPrompt, attachmentIds = [] } = req.body;
+    const {
+      content,
+      model,
+      temperature,
+      systemPrompt,
+      attachmentIds = [],
+      knowledgeBaseIds = null,
+      ragTopK = null
+    } = req.body;
     const conversationId = req.params.id;
     const uniqueAttachmentIds = [...new Set(attachmentIds)];
 
@@ -989,27 +1093,19 @@ export async function sendMessage(req, res, next) {
     }
 
     // Retrieval data is loaded only through the authenticated owner's relations.
-    const searchTerms = [...new Set((content.toLocaleLowerCase().match(/[\p{L}\p{N}_'-]{2,}/gu) || []))].slice(0, 8);
-    const [knowledgeChunks, memories] = await prisma.$transaction([
-      searchTerms.length ? prisma.documentChunk.findMany({
-        where: {
-          knowledgeBase: { userId: req.user.id },
-          OR: searchTerms.map((term) => ({ content: { contains: term } }))
-        },
-        orderBy: { createdAt: 'desc' },
-        take: 50,
-        select: {
-          id: true, title: true, content: true, chunkIndex: true, knowledgeBaseId: true,
-          knowledgeBase: { select: { name: true } }
-        }
-      }) : Promise.resolve([]),
-      prisma.memoryItem.findMany({
-        where: { userId: req.user.id },
-        orderBy: { updatedAt: 'desc' },
-        take: 20,
-        select: { id: true, category: true, content: true }
-      })
-    ]);
+    const ragContext = await selectRagCandidates({
+      userId: req.user.id,
+      requestId: req.id || '',
+      query: content,
+      knowledgeBaseIds
+    });
+    const memories = await retrieveRelevantMemories({
+      userId: req.user.id,
+      query: content,
+      existingQueryEmbedding: ragContext.queryEmbedding,
+      limit: 12,
+      requestId: req.id || ''
+    });
 
     // 2. Persist user message, link attachments, and assign initial title if default
     const shouldRetitle =
@@ -1067,17 +1163,18 @@ export async function sendMessage(req, res, next) {
       model: model || conversation.modelPreference || 'gpt-4o',
       messages: formattedMessages,
       system_prompt: `${systemPrompt || conversation.systemPrompt || 'You are F.R.I.D.A.Y.'}`,
-      knowledge_chunks: knowledgeChunks.map((chunk) => ({
-        id: chunk.id,
-        source: `${chunk.knowledgeBase.name}/${chunk.title || 'document'}`,
-        title: chunk.title,
-        text: chunk.content,
-        chunk_index: chunk.chunkIndex,
-        knowledge_base_id: chunk.knowledgeBaseId
-      })),
+      knowledge_chunks: ragContext.chunks,
+      has_knowledge_base: ragContext.hasKnowledgeBase,
+      ...(ragContext.queryEmbedding ? { query_embedding: ragContext.queryEmbedding } : {}),
+      ...(typeof ragTopK === 'number' ? { rag_top_k: ragTopK } : {}),
+      ...(Array.isArray(knowledgeBaseIds) && knowledgeBaseIds.length
+        ? { rag_filters: { knowledge_base_ids: knowledgeBaseIds } }
+        : {}),
       memories,
       ...(typeof temperature === 'number' ? { temperature } : {})
     };
+
+    const userEmbedHeaders = await resolveUserEmbeddingHeaders(req.user.id);
 
     // 4. Resolve provider-specific API key & execute with graceful real-provider failover
     // (Never falls back to MockProvider when a real provider fails.)
@@ -1128,6 +1225,7 @@ export async function sendMessage(req, res, next) {
           'X-Internal-Service-Token': config.INTERNAL_SERVICE_SECRET,
           'X-User-Id': req.user.id,
           'X-Request-Id': req.id || '',
+          ...userEmbedHeaders,
           ...(keyToUse ? { 'X-Provider-Api-Key': keyToUse } : {})
         },
         body: JSON.stringify(attemptPayload)
@@ -1311,6 +1409,15 @@ export async function sendMessage(req, res, next) {
           data: { updatedAt: new Date() }
         })
       ]);
+      if (!isPersistedRetry) {
+        await extractMemoriesFromTurn({
+          userId: req.user.id,
+          conversationId,
+          userMessage: content,
+          model: assistantMetadata.model || effectiveModel,
+          requestId: req.id || ''
+        });
+      }
     }
 
     if (!res.writableEnded) {

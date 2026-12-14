@@ -32,7 +32,15 @@ class Settings(BaseSettings):
     OPENAI_MODEL: str = "gpt-4o"
     ANTHROPIC_MODEL: str = "claude-sonnet-4-6"
     GEMINI_MODEL: str = "gemini-3.8-flash"
+    EMBEDDING_PROVIDER: str = "auto"
+    GEMINI_EMBEDDING_MODEL: str = "gemini-embedding-001"
+    OPENAI_EMBEDDING_MODEL: str = "text-embedding-3-small"
     PROVIDER_REQUEST_TIMEOUT_SECONDS: float = 90.0
+
+    # Retrieval & RAG parameters
+    RAG_DEFAULT_TOP_K: int = 5
+    RAG_CANDIDATE_POOL: int = 300
+    RAG_MIN_RELEVANCE_SCORE: float = 0.12
 
     # Production document uploads require a local ClamAV daemon. Dev mode may
     # explicitly leave scanning off; it is never allowed in production.
@@ -45,7 +53,7 @@ class Settings(BaseSettings):
     MAX_CONTEXT_TOKENS: int = 128000
     MAX_PROMPT_CHARS: int = 32000
     MAX_MESSAGES_PER_REQUEST: int = 100
-    MAX_JSON_BODY_BYTES: int = 1024 * 1024  # 1 MB
+    MAX_JSON_BODY_BYTES: int = 4 * 1024 * 1024  # 4 MB (supports vector candidate payloads)
     MAX_BUFFERED_UPLOAD_SIZE_BYTES: int = 25 * 1024 * 1024  # Legacy multipart parser ceiling
     MAX_UPLOAD_SIZE_BYTES: int = 1024 * 1024 * 1024  # 1 GiB
     DOCUMENT_PARSE_TIMEOUT_SECONDS: float = 900.0
@@ -61,6 +69,8 @@ settings = Settings()
 
 if settings.FRIDAY_AI_PROVIDER not in {"mock", "auto", "openai", "anthropic", "gemini"}:
     raise RuntimeError("FRIDAY_AI_PROVIDER must be mock, auto, openai, anthropic, or gemini")
+if settings.EMBEDDING_PROVIDER not in {"auto", "gemini", "openai", "disabled"}:
+    raise RuntimeError("EMBEDDING_PROVIDER must be auto, gemini, openai, or disabled")
 
 if settings.ENVIRONMENT == "production" and settings.INTERNAL_SERVICE_SECRET == DEFAULT_INTERNAL_SECRET:
     raise RuntimeError("INTERNAL_SERVICE_SECRET must be overridden in production environment")

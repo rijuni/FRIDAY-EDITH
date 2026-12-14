@@ -1,3 +1,4 @@
+from typing import Optional
 from fastapi import Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -72,6 +73,15 @@ class ProviderModelException(FridayAIException):
             message=f"Model '{model_id}' is unsupported or unavailable on provider '{provider}'.",
             status_code=400,
             error_code="PROVIDER_MODEL_UNSUPPORTED"
+        )
+
+
+class ProviderEmbeddingUnsupportedException(FridayAIException):
+    def __init__(self, target: str, detail: Optional[str] = None):
+        super().__init__(
+            message=detail or f"'{target}' does not support text embeddings.",
+            status_code=400,
+            error_code="PROVIDER_EMBEDDING_UNSUPPORTED"
         )
 
 

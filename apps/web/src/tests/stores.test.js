@@ -213,4 +213,48 @@ describe('Frontend Zustand stores (authStore & fridayStore)', () => {
       globalThis.fetch = prevFetch;
     }
   });
+
+  it('useFridayStore supports semantic memory search, approveMemory, and rejectMemory', async () => {
+    const prevFetch = globalThis.fetch;
+    const calls = [];
+    globalThis.fetch = async (url, init = {}) => {
+      calls.push({ url, method: init.method || 'GET', body: init.body });
+      if (url === '/v1/friday/memory?q=kubernetes') {
+        return new Response(JSON.stringify({
+          data: {
+            memories: [
+              { id: 'm1', category: 'project_context', status: 'PENDING_APPROVAL', content: 'Kubernetes rollout' }
+            ]
+          }
+        }), { status: 200 });
+      }
+      if (url === '/v1/friday/memory/m1/approve') {
+        return new Response(JSON.stringify({
+          data: {
+            memory: { id: 'm1', category: 'project_context', status: 'APPROVED', content: 'Kubernetes rollout confirmed' }
+          }
+        }), { status: 200 });
+      }
+      if (url === '/v1/friday/memory/m1/reject') {
+        return new Response(JSON.stringify({ status: 'success' }), { status: 200 });
+      }
+      return new Response('{}', { status: 404 });
+    };
+
+    try {
+      const okSearch = await useFridayStore.getState().fetchMemories('kubernetes');
+      assert.equal(okSearch, true);
+      assert.equal(useFridayStore.getState().memories[0].status, 'PENDING_APPROVAL');
+
+      const okApprove = await useFridayStore.getState().approveMemory('m1', { content: 'Kubernetes rollout confirmed' });
+      assert.equal(okApprove, true);
+      assert.equal(useFridayStore.getState().memories[0].status, 'APPROVED');
+
+      const okReject = await useFridayStore.getState().rejectMemory('m1');
+      assert.equal(okReject, true);
+      assert.equal(useFridayStore.getState().memories.length, 0);
+    } finally {
+      globalThis.fetch = prevFetch;
+    }
+  });
 });
