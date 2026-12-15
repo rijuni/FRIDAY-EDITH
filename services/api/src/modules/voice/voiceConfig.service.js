@@ -23,6 +23,14 @@ function serializeVoiceSettings(row) {
     pttMode: row.pttMode || DEFAULT_VOICE_SETTINGS.pttMode,
     preferredInputDeviceId: row.preferredInputDeviceId || null,
     preferredOutputDeviceId: row.preferredOutputDeviceId || null,
+    continuousMode: Boolean(row.continuousMode),
+    vadSensitivity: typeof row.vadSensitivity === 'number' ? row.vadSensitivity : DEFAULT_VOICE_SETTINGS.vadSensitivity,
+    silenceThresholdMs: typeof row.silenceThresholdMs === 'number' ? row.silenceThresholdMs : DEFAULT_VOICE_SETTINGS.silenceThresholdMs,
+    minSpeechMs: typeof row.minSpeechMs === 'number' ? row.minSpeechMs : DEFAULT_VOICE_SETTINGS.minSpeechMs,
+    echoCancellationEnabled: typeof row.echoCancellationEnabled === 'boolean' ? row.echoCancellationEnabled : DEFAULT_VOICE_SETTINGS.echoCancellationEnabled,
+    noiseSuppressionEnabled: typeof row.noiseSuppressionEnabled === 'boolean' ? row.noiseSuppressionEnabled : DEFAULT_VOICE_SETTINGS.noiseSuppressionEnabled,
+    autoGainControlEnabled: typeof row.autoGainControlEnabled === 'boolean' ? row.autoGainControlEnabled : DEFAULT_VOICE_SETTINGS.autoGainControlEnabled,
+    interruptionSensitivity: typeof row.interruptionSensitivity === 'number' ? row.interruptionSensitivity : DEFAULT_VOICE_SETTINGS.interruptionSensitivity,
     updatedAt: row.updatedAt
   };
 }
@@ -46,6 +54,14 @@ export async function upsertUserVoiceSettings({ userId, updates, ip = null }) {
   if (updates.pttMode !== undefined) data.pttMode = updates.pttMode;
   if (updates.preferredInputDeviceId !== undefined) data.preferredInputDeviceId = updates.preferredInputDeviceId || null;
   if (updates.preferredOutputDeviceId !== undefined) data.preferredOutputDeviceId = updates.preferredOutputDeviceId || null;
+  if (updates.continuousMode !== undefined) data.continuousMode = Boolean(updates.continuousMode);
+  if (updates.vadSensitivity !== undefined) data.vadSensitivity = updates.vadSensitivity;
+  if (updates.silenceThresholdMs !== undefined) data.silenceThresholdMs = Math.round(updates.silenceThresholdMs);
+  if (updates.minSpeechMs !== undefined) data.minSpeechMs = Math.round(updates.minSpeechMs);
+  if (updates.echoCancellationEnabled !== undefined) data.echoCancellationEnabled = Boolean(updates.echoCancellationEnabled);
+  if (updates.noiseSuppressionEnabled !== undefined) data.noiseSuppressionEnabled = Boolean(updates.noiseSuppressionEnabled);
+  if (updates.autoGainControlEnabled !== undefined) data.autoGainControlEnabled = Boolean(updates.autoGainControlEnabled);
+  if (updates.interruptionSensitivity !== undefined) data.interruptionSensitivity = updates.interruptionSensitivity;
 
   const updated = await prisma.userVoiceSetting.upsert({
     where: { userId },
@@ -105,6 +121,12 @@ export async function getVoiceCapabilities(userId = null) {
       phrase: 'Hey Friday',
       localOnly: true,
       supportedPlatforms: ['windows-desktop', 'web-active-tab']
+    },
+    vad: {
+      engine: 'silero_vad_v5_onnx',
+      localOnly: true,
+      defaultSilenceThresholdMs: DEFAULT_VOICE_SETTINGS.silenceThresholdMs,
+      defaultMinSpeechMs: DEFAULT_VOICE_SETTINGS.minSpeechMs
     }
   };
 }

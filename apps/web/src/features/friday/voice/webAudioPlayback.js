@@ -17,6 +17,12 @@ export class WebAudioPlaybackScheduler {
     this.nextStartTime = 0;
     this.activeSources = new Set();
     this.isPlaying = false;
+    this.currentOutputRms = 0;
+    this.lastStopLatencyMs = 0;
+  }
+
+  getCurrentOutputRms() {
+    return this.isPlaying ? this.currentOutputRms : 0;
   }
 
   async ensureContext({ sampleRate = 16000, sinkId = null } = {}) {
@@ -98,6 +104,12 @@ export class WebAudioPlaybackScheduler {
     const floats = pcm16BytesToFloat32(pcmBytes);
     if (floats.length === 0) return;
 
+    let sumSq = 0;
+    for (let i = 0; i < floats.length; i += 1) {
+      sumSq += floats[i] * floats[i];
+    }
+    this.currentOutputRms = Math.sqrt(sumSq / floats.length);
+
     const audioBuffer = ctx.createBuffer(1, floats.length, sampleRate);
     audioBuffer.copyToChannel(floats, 0);
 
@@ -119,6 +131,7 @@ export class WebAudioPlaybackScheduler {
       this.activeSources.delete(source);
       if (this.activeSources.size === 0 && this.isPlaying) {
         this.isPlaying = false;
+        this.currentOutputRms = 0;
         this.onPlaybackStateChange(false);
       }
     };
@@ -129,10 +142,12 @@ export class WebAudioPlaybackScheduler {
    * Immediately interrupts playback with a short smooth fade-out and drops queued chunks.
    */
   stop() {
+    const t0 = performance.now();
     this.turnTracker.interruptCurrentTurn();
     this.pendingBySeq.clear();
     this.expectedSeq = 1;
     this.nextStartTime = 0;
+    this.currentOutputRms = 0;
 
     if (this.audioContext && this.gainNode) {
       const now = this.audioContext.currentTime;
@@ -153,6 +168,8 @@ export class WebAudioPlaybackScheduler {
       this.isPlaying = false;
       this.onPlaybackStateChange(false);
     }
+    this.lastStopLatencyMs = Number((performance.now() - t0).toFixed(3));
+    return this.lastStopLatencyMs;
   }
 
   async destroy() {

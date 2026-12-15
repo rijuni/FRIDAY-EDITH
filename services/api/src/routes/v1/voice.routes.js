@@ -21,7 +21,15 @@ const updateVoiceSettingsSchema = {
     wakeWordSensitivity: z.number().min(0.1).max(0.95).optional(),
     pttMode: z.enum(['hold', 'toggle']).optional(),
     preferredInputDeviceId: z.string().trim().max(255).nullable().optional(),
-    preferredOutputDeviceId: z.string().trim().max(255).nullable().optional()
+    preferredOutputDeviceId: z.string().trim().max(255).nullable().optional(),
+    continuousMode: z.boolean().optional(),
+    vadSensitivity: z.number().min(0.1).max(0.95).optional(),
+    silenceThresholdMs: z.number().int().min(250).max(5000).optional(),
+    minSpeechMs: z.number().int().min(64).max(2000).optional(),
+    echoCancellationEnabled: z.boolean().optional(),
+    noiseSuppressionEnabled: z.boolean().optional(),
+    autoGainControlEnabled: z.boolean().optional(),
+    interruptionSensitivity: z.number().min(0.1).max(0.95).optional()
   }).strict().refine((v) => Object.keys(v).length > 0, 'At least one voice setting must be provided')
 };
 

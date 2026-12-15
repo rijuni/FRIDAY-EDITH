@@ -4,8 +4,11 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "sync:vad": "node scripts/sync-vad-assets.mjs",
+    "predev": "node scripts/sync-vad-assets.mjs",
     "dev": "vite",
     "dev:web": "vite",
+    "prebuild": "node scripts/sync-vad-assets.mjs",
     "build": "vite build",
     "preview": "vite preview",
     "test": "node --test src/tests/*.test.js"
@@ -15,6 +18,7 @@
     "@friday-edith/design-tokens": "*",
     "@friday-edith/event-schemas": "*",
     "@friday-edith/voice-core": "*",
+    "@ricky0123/vad-web": "^0.0.31",
     "clsx": "^2.1.1",
     "lucide-react": "^0.460.0",
     "motion": "^11.11.17",

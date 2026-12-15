@@ -126,7 +126,15 @@ test('Phase 4.2 Voice Settings API, WebSocket Auth/Origin Isolation, Turn Lifecy
         languageMode: 'hi',
         speakingSpeed: 1.15,
         wakeWordEnabled: true,
-        ttsProvider: 'elevenlabs'
+        ttsProvider: 'elevenlabs',
+        continuousMode: true,
+        vadSensitivity: 0.6,
+        silenceThresholdMs: 850,
+        minSpeechMs: 240,
+        echoCancellationEnabled: true,
+        noiseSuppressionEnabled: true,
+        autoGainControlEnabled: false,
+        interruptionSensitivity: 0.75
       })
     });
     assert.equal(patchRes.status, 200);
@@ -134,12 +142,28 @@ test('Phase 4.2 Voice Settings API, WebSocket Auth/Origin Isolation, Turn Lifecy
     assert.equal(updatedSettings.languageMode, 'hi');
     assert.equal(updatedSettings.speakingSpeed, 1.15);
     assert.equal(updatedSettings.wakeWordEnabled, true);
+    assert.equal(updatedSettings.continuousMode, true);
+    assert.equal(updatedSettings.silenceThresholdMs, 850);
+    assert.equal(updatedSettings.minSpeechMs, 240);
+    assert.equal(updatedSettings.autoGainControlEnabled, false);
+    assert.equal(updatedSettings.interruptionSensitivity, 0.75);
+
+    // Reject out-of-range VAD settings cleanly
+    const badPatch = await fetch(`${baseUrl}/friday/voice/settings`, {
+      method: 'PATCH',
+      headers: userA.headers,
+      body: JSON.stringify({ silenceThresholdMs: 50 })
+    });
+    assert.equal(badPatch.status, 400);
 
     // 2. Capabilities report without leaking secret values
     const capRes = await fetch(`${baseUrl}/friday/voice/capabilities`, { headers: userA.headers });
     assert.equal(capRes.status, 200);
     const capText = await capRes.text();
     assert.ok(!capText.includes('AIza') && !capText.includes('sk-'));
+    const capParsed = JSON.parse(capText);
+    assert.equal(capParsed.data.capabilities.vad?.engine, 'silero_vad_v5_onnx');
+    assert.equal(capParsed.data.capabilities.vad?.defaultSilenceThresholdMs, 700);
 
     // 3. Create conversation for User A & verify User B cannot open a voice session against it
     const convRes = await fetch(`${baseUrl}/friday/conversations`, {
@@ -206,10 +230,13 @@ test('Phase 4.2 Voice Settings API, WebSocket Auth/Origin Isolation, Turn Lifecy
       // Interrupt mid-flight -> server aborts active AbortController and suppresses delayed turnId=1 output
       ws.send(JSON.stringify({ type: 'turn.interrupt', turnId: 1 }));
       await waitForMessage(messages, (m) => m.type === 'state.change' && m.state === 'INTERRUPTED' && m.turnId === 1);
+      // Duplicate interrupt must NOT emit duplicate INTERRUPTED events
+      ws.send(JSON.stringify({ type: 'turn.interrupt', turnId: 1 }));
       await new Promise((r) => setTimeout(r, 450));
 
       assert.equal(abortTriggered, true);
       assert.equal(messages.some((m) => m.type === 'assistant.text' && m.turnId === 1), false);
+      assert.equal(messages.filter((m) => m.type === 'state.change' && m.state === 'INTERRUPTED').length, 1);
     } finally {
       ws.close();
     }

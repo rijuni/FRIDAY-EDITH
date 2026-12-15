@@ -59,7 +59,9 @@ export class VoiceSessionClient {
         this.reconnectAttempts = 0;
         this._setState(VOICE_STATES.IDLE, { sessionId: this.sessionId });
       } else if (msg.type === VOICE_SERVER_EVENTS.STATE_CHANGE && msg.state) {
-        if (!msg.turnId || this.turnTracker.isCurrentTurn(msg.turnId) || msg.state === VOICE_STATES.IDLE) {
+        const allowIdle = msg.state === VOICE_STATES.IDLE
+          && (!msg.turnId || this.turnTracker.activeTurnId === 0 || this.turnTracker.isCurrentTurn(msg.turnId));
+        if (!msg.turnId || this.turnTracker.isCurrentTurn(msg.turnId) || allowIdle) {
           this._setState(msg.state, msg);
         }
       } else if (msg.type === VOICE_SERVER_EVENTS.TTS_AUDIO) {

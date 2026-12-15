@@ -403,6 +403,17 @@ export function attachVoiceWebSocketServer(httpServer, options = {}) {
       }
 
       if (msg.type === VOICE_CLIENT_EVENTS.INTERRUPT) {
+        const requestedTurnId = Number(msg.turnId || 0);
+        if (
+          session.activeTurnId === 0
+          && (
+            (requestedTurnId > 0 && session.interruptedTurns.has(requestedTurnId))
+            || session.state === VOICE_STATES.INTERRUPTED
+            || session.state === VOICE_STATES.IDLE
+          )
+        ) {
+          return; // Suppress duplicate interruption events safely
+        }
         const interruptedTurnId = cancelActiveTurn('user_interrupt');
         emitState(VOICE_STATES.INTERRUPTED, interruptedTurnId);
         return;

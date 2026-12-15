@@ -21,7 +21,28 @@ export const VOICE_LANGUAGES = Object.freeze({
 
 export const VOICE_ACTIVATION_MODES = Object.freeze({
   PTT: 'ptt',
-  WAKE_WORD: 'wake_word'
+  WAKE_WORD: 'wake_word',
+  VAD: 'vad'
+});
+
+export const VOICE_VAD_BACKENDS = Object.freeze({
+  SILERO_ONNX: 'silero_vad_v5_onnx',
+  ENERGY_FALLBACK: 'energy_fallback'
+});
+
+export const DEFAULT_VAD_CONFIG = Object.freeze({
+  continuousMode: false,
+  vadSensitivity: 0.5,
+  silenceThresholdMs: 700,
+  minSpeechMs: 200,
+  maxUtteranceMs: 30000,
+  preSpeechBufferMs: 384,
+  postSpeechBufferMs: 160,
+  frameDurationMs: 32,
+  echoCancellationEnabled: true,
+  noiseSuppressionEnabled: true,
+  autoGainControlEnabled: true,
+  interruptionSensitivity: 0.65
 });
 
 export const VOICE_CLIENT_EVENTS = Object.freeze({
@@ -55,5 +76,13 @@ export const DEFAULT_VOICE_SETTINGS = Object.freeze({
   wakeWordSensitivity: 0.5,
   pttMode: 'hold',
   preferredInputDeviceId: null,
-  preferredOutputDeviceId: null
+  preferredOutputDeviceId: null,
+  continuousMode: false,
+  vadSensitivity: 0.5,
+  silenceThresholdMs: 700,
+  minSpeechMs: 200,
+  echoCancellationEnabled: true,
+  noiseSuppressionEnabled: true,
+  autoGainControlEnabled: true,
+  interruptionSensitivity: 0.65
 });

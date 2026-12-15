@@ -387,6 +387,14 @@ model UserVoiceSetting {
   pttMode                 String   @default("hold") // hold, toggle
   preferredInputDeviceId  String?  @db.VarChar(255)
   preferredOutputDeviceId String?  @db.VarChar(255)
+  continuousMode          Boolean  @default(false)
+  vadSensitivity          Float    @default(0.5)
+  silenceThresholdMs      Int      @default(700)
+  minSpeechMs             Int      @default(200)
+  echoCancellationEnabled Boolean  @default(true)
+  noiseSuppressionEnabled Boolean  @default(true)
+  autoGainControlEnabled  Boolean  @default(true)
+  interruptionSensitivity Float    @default(0.65)
   createdAt               DateTime @default(now())
   updatedAt               DateTime @updatedAt
 

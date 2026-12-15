@@ -37,10 +37,12 @@ import {
   Loader2,
   FileText,
   Mail,
-  ListChecks
+  ListChecks,
+  AudioLines
 } from 'lucide-react';
 import { useFridayStore } from '../../../stores/fridayStore';
 import { useAuthStore } from '../../../stores/authStore';
+import { useVoiceStore } from '../../../stores/voiceStore';
 import { NebulaOrb } from '../components/NebulaOrb';
 import { FridaySettingsModal } from '../components/FridaySettingsModal';
 import { FridayHelpModal } from '../components/FridayHelpModal';
@@ -71,6 +73,18 @@ function resolveAttachmentMime(filename, rawType) {
 export function FridayDashboard() {
   const navigate = useNavigate();
   const { logout } = useAuthStore();
+  const {
+    voiceState,
+    isContinuousModeActive,
+    isSpeechDetected,
+    vadBackend,
+    vadFallbackReason,
+    voiceError,
+    startContinuousVoice,
+    stopContinuousVoice,
+    interruptVoice,
+    clearVoiceError
+  } = useVoiceStore();
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
@@ -141,6 +155,9 @@ export function FridayDashboard() {
   useEffect(() => () => {
     speechRecognitionRef.current?.abort?.();
     window.speechSynthesis?.cancel?.();
+    if (useVoiceStore.getState().isContinuousModeActive) {
+      useVoiceStore.getState().stopContinuousVoice();
+    }
   }, []);
 
   const scrollToBottom = () => {
@@ -884,6 +901,63 @@ export function FridayDashboard() {
                 </div>
               )}
 
+              {voiceError && (
+                <div
+                  role="alert"
+                  className="flex items-center justify-between gap-3 px-3.5 py-2 rounded-xl bg-red-500/15 border border-red-400/35 text-xs text-red-200 backdrop-blur-xl"
+                >
+                  <span className="truncate">{voiceError}</span>
+                  <button
+                    type="button"
+                    onClick={clearVoiceError}
+                    aria-label="Dismiss voice error"
+                    className="p-1 rounded-lg hover:bg-white/10 text-red-200 hover:text-white shrink-0 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+
+              {isContinuousModeActive && (
+                <div
+                  role="status"
+                  className="flex items-center justify-between gap-3 px-3.5 py-2 rounded-xl glass-pill border border-cyan-400/35 text-xs text-cyan-100"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className={`w-2 h-2 rounded-full shrink-0 ${isSpeechDetected ? 'bg-emerald-400 animate-ping' : 'bg-cyan-400 animate-pulse'}`} />
+                    <span className="font-semibold uppercase tracking-wide">{voiceState}</span>
+                    <span className="text-cyan-200/80 truncate">
+                      {isSpeechDetected
+                        ? 'Speech detected'
+                        : vadBackend === 'energy_fallback'
+                          ? 'Continuous voice active (Energy Fallback)'
+                          : 'Continuous voice active (Silero VAD local)'}
+                    </span>
+                    {vadFallbackReason && (
+                      <span className="text-[10px] text-amber-300 truncate">{vadFallbackReason}</span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {voiceState === 'SPEAKING' && (
+                      <button
+                        type="button"
+                        onClick={() => interruptVoice()}
+                        className="px-2 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/35 text-amber-200 text-[11px] font-medium cursor-pointer"
+                      >
+                        Stop Speaking
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => stopContinuousVoice()}
+                      className="px-2 py-1 rounded-lg bg-red-500/20 hover:bg-red-500/35 text-red-200 text-[11px] font-medium cursor-pointer"
+                    >
+                      Stop Listening
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {featureNotice && (
                 <div
                   role="status"
@@ -970,6 +1044,23 @@ export function FridayDashboard() {
                   title={isListening ? 'Stop voice input' : 'Speak a message'}
                 >
                   {isListening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isContinuousModeActive) {
+                      stopContinuousVoice();
+                    } else {
+                      startContinuousVoice({ conversationId: activeConversationId });
+                    }
+                  }}
+                  aria-label={isContinuousModeActive ? 'Stop continuous voice conversation' : 'Start continuous voice conversation'}
+                  aria-pressed={isContinuousModeActive}
+                  className={`p-2 rounded-xl hover:bg-white/10 transition-colors cursor-pointer ${isContinuousModeActive ? 'text-cyan-300 bg-cyan-500/15 border border-cyan-400/30' : 'text-slate-400 hover:text-white'}`}
+                  title={isContinuousModeActive ? 'Stop continuous voice conversation' : 'Start hands-free continuous conversation'}
+                >
+                  <AudioLines className="w-4 h-4" />
                 </button>
 
                 {isStreaming ? (
