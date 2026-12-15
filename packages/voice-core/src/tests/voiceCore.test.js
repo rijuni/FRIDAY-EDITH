@@ -1,11 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  SpeechSentenceChunker,
   VOICE_CLIENT_EVENTS,
   VOICE_SERVER_EVENTS,
   VOICE_STATES,
   VoiceSessionClient,
-  VoiceTurnTracker
+  VoiceTurnTracker,
+  detectTextLanguage,
+  normalizeSpeechText
 } from '../index.js';
 
 class MockWebSocket {
@@ -88,4 +91,46 @@ test('VoiceSessionClient manages 8-state flow, barge-in interrupt, stale audio d
 
   client.disconnect();
   assert.equal(client.state, VOICE_STATES.IDLE);
+});
+
+test('SpeechSentenceChunker handles English, Hindi Devanagari danda, mixed text, Markdown, incomplete fragments, and long responses', () => {
+  const cleaned = normalizeSpeechText('# Title\n**Hello** [Report](https://example.com/a) ```js\nconst x=1;\n```');
+  assert.ok(!cleaned.includes('#') && !cleaned.includes('https://'));
+  assert.ok(cleaned.includes('Title') && cleaned.includes('Report') && cleaned.includes('code snippet omitted'));
+
+  const chunker = new SpeechSentenceChunker({ minChunkChars: 18, maxChunkChars: 80 });
+
+  // Incomplete fragments must NOT emit mid-word
+  assert.deepEqual(chunker.push('Hello '), []);
+  assert.deepEqual(chunker.push('world, this is a full '), []);
+  const firstReady = chunker.push('English sentence. ');
+  assert.equal(firstReady.length, 1);
+  assert.equal(firstReady[0].language, 'en');
+  assert.equal(firstReady[0].text, 'Hello world, this is a full English sentence.');
+
+  // Hindi Devanagari with । delimiter
+  const hindiReady = chunker.push('नमस्ते, आज मौसम बहुत अच्छा है। ');
+  assert.equal(hindiReady.length, 1);
+  assert.equal(hindiReady[0].language, 'hi');
+  assert.ok(hindiReady[0].text.endsWith('।'));
+
+  // Very short fragments merge with following sentence cleanly
+  assert.deepEqual(chunker.push('OK. '), []);
+  const merged = chunker.push('Let us proceed with deployment right now. ');
+  assert.equal(merged.length, 1);
+  assert.ok(merged[0].text.startsWith('OK. Let us proceed'));
+
+  // Mixed English + Hindi detection
+  assert.equal(detectTextLanguage('कल morning 10 AM को meeting है।'), 'mixed');
+
+  // Long unpunctuated response splits safely at word boundaries
+  const longText = 'word '.repeat(25).trim();
+  const longSegs = chunker.push(longText);
+  assert.ok(longSegs.length >= 1);
+  for (const seg of longSegs) {
+    assert.ok(seg.text.length <= 80);
+    assert.ok(!seg.text.startsWith('ord')); // never sliced mid-word
+  }
+  const flushed = chunker.flush();
+  assert.ok(flushed.length >= 1);
 });

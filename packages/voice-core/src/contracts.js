@@ -49,7 +49,7 @@ export const DEFAULT_VOICE_SETTINGS = Object.freeze({
   languageMode: 'auto',
   sttProvider: 'deepgram',
   ttsProvider: 'elevenlabs',
-  voiceId: 'rachel',
+  voiceId: null,
   speakingSpeed: 1.0,
   wakeWordEnabled: false,
   wakeWordSensitivity: 0.5,

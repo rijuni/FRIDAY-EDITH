@@ -1,6 +1,7 @@
 import { DEFAULT_VOICE_SETTINGS } from '@friday-edith/voice-core';
 import { prisma } from '../../repositories/prisma.js';
 import { auditService } from '../audit/audit.service.js';
+import { providerKeyService } from '../secrets/providerKey.service.js';
 
 function serializeVoiceSettings(row) {
   if (!row) {
@@ -74,10 +75,19 @@ export async function upsertUserVoiceSettings({ userId, updates, ip = null }) {
   return serializeVoiceSettings(updated);
 }
 
-export function getVoiceCapabilities() {
-  const hasDeepgram = Boolean(process.env.DEEPGRAM_API_KEY);
-  const hasAzureSpeech = Boolean(process.env.AZURE_SPEECH_KEY && process.env.AZURE_SPEECH_REGION);
-  const hasElevenLabs = Boolean(process.env.ELEVENLABS_API_KEY);
+export async function getVoiceCapabilities(userId = null) {
+  const [dgKey, elKey, azKey] = userId
+    ? await Promise.all([
+        providerKeyService.resolveActiveKey({ userId, provider: 'deepgram' }),
+        providerKeyService.resolveActiveKey({ userId, provider: 'elevenlabs' }),
+        providerKeyService.resolveActiveKey({ userId, provider: 'azure_speech' })
+      ])
+    : [null, null, null];
+
+  const hasDeepgram = Boolean(dgKey?.key || process.env.DEEPGRAM_API_KEY);
+  const hasAzureRegion = Boolean(process.env.AZURE_SPEECH_REGION);
+  const hasAzureSpeech = Boolean((azKey?.key || process.env.AZURE_SPEECH_KEY) && hasAzureRegion);
+  const hasElevenLabs = Boolean((elKey?.key || process.env.ELEVENLABS_API_KEY) && process.env.ELEVENLABS_FEMALE_VOICE_ID);
 
   return {
     supportedLanguages: ['auto', 'en', 'hi'],

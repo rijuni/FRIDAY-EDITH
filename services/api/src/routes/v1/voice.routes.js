@@ -53,8 +53,13 @@ voiceRouter.patch('/settings', validate(updateVoiceSettingsSchema), async (req, 
   }
 });
 
-voiceRouter.get('/capabilities', (req, res) => {
-  res.status(200).json({ status: 'success', data: { capabilities: getVoiceCapabilities() } });
+voiceRouter.get('/capabilities', async (req, res, next) => {
+  try {
+    const capabilities = await getVoiceCapabilities(req.user.id);
+    res.status(200).json({ status: 'success', data: { capabilities } });
+  } catch (err) {
+    next(err);
+  }
 });
 
 voiceRouter.post('/session', validate(createVoiceSessionSchema), async (req, res, next) => {
@@ -72,7 +77,7 @@ voiceRouter.post('/session', validate(createVoiceSessionSchema), async (req, res
 
     const [settings, capabilities] = await Promise.all([
       getUserVoiceSettings(req.user.id),
-      Promise.resolve(getVoiceCapabilities())
+      getVoiceCapabilities(req.user.id)
     ]);
 
     res.status(200).json({

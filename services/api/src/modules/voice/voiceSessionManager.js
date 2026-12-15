@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import { WebSocketServer } from 'ws';
 import {
+  SpeechSentenceChunker,
   VOICE_CLIENT_EVENTS,
   VOICE_SERVER_EVENTS,
   VOICE_STATES
@@ -13,8 +14,79 @@ import { parseCookies } from '../../utils/cookies.js';
 import { logger } from '../../utils/logger.js';
 import { auditService } from '../audit/audit.service.js';
 import { getUserVoiceSettings } from './voiceConfig.service.js';
+import { createSttTranscriptEvent, createTtsAudioEvent } from './voiceEvents.js';
+import { sttRouter as defaultSttRouter } from './stt/sttRouter.js';
+import { ttsRouter as defaultTtsRouter } from './tts/ttsRouter.js';
 
 const MAX_AUDIO_FRAME_BYTES = 64 * 1024; // 64 KB cap per WebSocket PCM frame
+const MAX_FRAMES_PER_SECOND = 120;
+
+export async function streamSpokenSegments({
+  session,
+  turnId,
+  textOrChunks,
+  ttsRouter = defaultTtsRouter,
+  signal = null,
+  emit = () => {},
+  emitState = () => {}
+}) {
+  const chunker = new SpeechSentenceChunker();
+  let seq = 0;
+
+  const speakSegment = async (seg) => {
+    if (signal?.aborted || turnId !== session.activeTurnId || session.interruptedTurns.has(turnId)) return;
+    emitState(VOICE_STATES.SPEAKING);
+
+    for await (const frame of ttsRouter.synthesizeTurnStream({
+      userId: session.userId,
+      preferredProvider: session.settings?.ttsProvider || 'elevenlabs',
+      voiceId: session.settings?.voiceId || null,
+      text: seg.text,
+      language: session.settings?.languageMode && session.settings.languageMode !== 'auto'
+        ? session.settings.languageMode
+        : seg.language === 'hi' ? 'hi' : 'en',
+      speakingSpeed: session.settings?.speakingSpeed || 1.0,
+      signal
+    })) {
+      if (signal?.aborted || turnId !== session.activeTurnId || session.interruptedTurns.has(turnId)) return;
+      seq += 1;
+      emit(
+        createTtsAudioEvent({
+          sessionId: session.sessionId,
+          turnId,
+          seq,
+          audioBase64: frame.chunk.toString('base64'),
+          mimeType: frame.mimeType,
+          sampleRate: frame.sampleRate,
+          language: seg.language,
+          voiceId: frame.voiceId,
+          provider: frame.provider
+        })
+      );
+    }
+  };
+
+  if (typeof textOrChunks === 'string') {
+    for (const seg of chunker.push(textOrChunks)) {
+      await speakSegment(seg);
+    }
+  } else if (textOrChunks && typeof textOrChunks[Symbol.asyncIterator] === 'function') {
+    for await (const delta of textOrChunks) {
+      if (signal?.aborted || turnId !== session.activeTurnId) return;
+      for (const seg of chunker.push(String(delta || ''))) {
+        await speakSegment(seg);
+      }
+    }
+  }
+
+  for (const tailSeg of chunker.flush()) {
+    await speakSegment(tailSeg);
+  }
+
+  if (!signal?.aborted && turnId === session.activeTurnId && !session.interruptedTurns.has(turnId)) {
+    emit({ type: VOICE_SERVER_EVENTS.TTS_END, sessionId: session.sessionId, turnId, totalChunks: seq });
+  }
+}
 
 function rejectUpgrade(socket, statusCode, message) {
   if (!socket.writable) return;
@@ -79,6 +151,8 @@ async function authenticateWsUpgrade(req) {
  */
 export function attachVoiceWebSocketServer(httpServer, options = {}) {
   const wsPath = options.path || '/v1/friday/voice/ws';
+  const sttRouter = options.sttRouter || defaultSttRouter;
+  const ttsRouter = options.ttsRouter || defaultTtsRouter;
   const wss = new WebSocketServer({ noServer: true, maxPayload: 128 * 1024 });
   const activeSessions = new Map();
 
@@ -133,6 +207,10 @@ export function attachVoiceWebSocketServer(httpServer, options = {}) {
       abortController: null,
       settings: userSettings,
       audioFrameCount: 0,
+      frameWindowStartMs: Date.now(),
+      frameWindowCount: 0,
+      latestTranscript: '',
+      detectedLanguage: 'en',
       sttHandle: null,
       ws
     };
@@ -216,11 +294,67 @@ export function attachVoiceWebSocketServer(httpServer, options = {}) {
         session.activeTurnId = turnId;
         session.highestTurnId = turnId;
         session.abortController = new AbortController();
+        session.latestTranscript = '';
+        session.detectedLanguage = msg.languageMode === 'hi' ? 'hi' : 'en';
 
         const startState = msg.activationMode === 'wake_word'
           ? VOICE_STATES.WAKE_WORD_DETECTED
           : VOICE_STATES.LISTENING;
         emitState(startState, turnId);
+
+        // Open streaming cloud STT only when custom test hook is absent & provider !== 'browser'
+        if (typeof options.onAudioFrame !== 'function' && (session.settings?.sttProvider || 'deepgram') !== 'browser') {
+          try {
+            const signal = session.abortController.signal;
+            session.sttHandle = await sttRouter.openTurnStream({
+              userId: session.userId,
+              preferredProvider: session.settings?.sttProvider || 'deepgram',
+              languageMode: msg.languageMode || session.settings?.languageMode || 'auto',
+              sampleRate: Number(msg.sampleRate || 16000),
+              signal,
+              onTranscript: (ev) => {
+                if (signal.aborted || turnId !== session.activeTurnId || session.interruptedTurns.has(turnId)) return;
+                if (ev.text) {
+                  session.latestTranscript = ev.text;
+                  session.detectedLanguage = ev.language || session.detectedLanguage;
+                }
+                sendJson(
+                  ws,
+                  createSttTranscriptEvent({
+                    sessionId,
+                    turnId,
+                    seq: ev.seq,
+                    text: ev.text,
+                    isFinal: ev.isFinal,
+                    language: ev.language,
+                    provider: ev.provider,
+                    confidence: ev.confidence
+                  })
+                );
+              },
+              onError: (sttErr) => {
+                if (signal.aborted || turnId !== session.activeTurnId) return;
+                sendJson(ws, {
+                  type: VOICE_SERVER_EVENTS.ERROR,
+                  turnId,
+                  errorCode: sttErr?.errorCode || 'STT_STREAM_ERROR',
+                  message: sttErr?.message || 'Speech recognition failed.'
+                });
+                emitState(VOICE_STATES.ERROR, turnId);
+              }
+            });
+          } catch (sttInitErr) {
+            if (!session.abortController?.signal?.aborted) {
+              sendJson(ws, {
+                type: VOICE_SERVER_EVENTS.ERROR,
+                turnId,
+                errorCode: sttInitErr?.errorCode || 'STT_PROVIDER_NOT_CONFIGURED',
+                message: sttInitErr?.message || 'Unable to initialize speech recognition provider.'
+              });
+              emitState(VOICE_STATES.ERROR, turnId);
+            }
+          }
+        }
         return;
       }
 
@@ -228,6 +362,20 @@ export function attachVoiceWebSocketServer(httpServer, options = {}) {
         const turnId = Number(msg.turnId || session.activeTurnId);
         if (!turnId || turnId !== session.activeTurnId || session.interruptedTurns.has(turnId)) {
           return; // Silently drop audio frames belonging to interrupted/stale turns
+        }
+        const now = Date.now();
+        if (now - session.frameWindowStartMs >= 1000) {
+          session.frameWindowStartMs = now;
+          session.frameWindowCount = 0;
+        }
+        session.frameWindowCount += 1;
+        if (session.frameWindowCount > MAX_FRAMES_PER_SECOND) {
+          sendJson(ws, {
+            type: VOICE_SERVER_EVENTS.ERROR,
+            errorCode: 'AUDIO_RATE_LIMITED',
+            message: 'Audio frame rate exceeded.'
+          });
+          return;
         }
         const b64 = typeof msg.pcmBase64 === 'string' ? msg.pcmBase64 : '';
         if (!b64 || Buffer.byteLength(b64, 'utf8') > MAX_AUDIO_FRAME_BYTES) {
@@ -239,14 +387,17 @@ export function attachVoiceWebSocketServer(httpServer, options = {}) {
           return;
         }
         session.audioFrameCount += 1;
+        const pcmBuffer = Buffer.from(b64, 'base64');
         if (typeof options.onAudioFrame === 'function') {
           await options.onAudioFrame({
             session,
             turnId,
-            pcmBuffer: Buffer.from(b64, 'base64'),
+            pcmBuffer,
             emit: (payload) => sendJson(ws, payload),
             signal: session.abortController?.signal
           });
+        } else if (session.sttHandle) {
+          session.sttHandle.pushAudio(pcmBuffer);
         }
         return;
       }
@@ -263,15 +414,31 @@ export function attachVoiceWebSocketServer(httpServer, options = {}) {
           return;
         }
 
+        if (session.sttHandle && typeof session.sttHandle.finish === 'function') {
+          session.sttHandle.finish();
+        }
         emitState(VOICE_STATES.PROCESSING, turnId);
         const signal = session.abortController?.signal;
+
+        const speakText = (textOrChunks) => streamSpokenSegments({
+          session,
+          turnId,
+          textOrChunks,
+          ttsRouter,
+          signal,
+          emit: (payload) => sendJson(ws, payload),
+          emitState: (st) => emitState(st, turnId)
+        });
 
         try {
           if (typeof options.onTurnEnd === 'function') {
             await options.onTurnEnd({
               session,
               turnId,
+              transcript: session.latestTranscript,
+              language: session.detectedLanguage,
               signal,
+              speakText,
               emitState: (st) => {
                 if (!signal?.aborted && turnId === session.activeTurnId) emitState(st, turnId);
               },
@@ -281,8 +448,16 @@ export function attachVoiceWebSocketServer(httpServer, options = {}) {
                 }
               }
             });
+          } else if (msg.speakText) {
+            // Direct speech synthesis path for Phase 4.3 streaming TTS verification
+            sendJson(ws, { type: VOICE_SERVER_EVENTS.ASSISTANT_TEXT, sessionId, turnId, text: String(msg.speakText) });
+            await speakText(String(msg.speakText));
           }
           if (!signal?.aborted && turnId === session.activeTurnId) {
+            if (session.sttHandle) {
+              session.sttHandle.close();
+              session.sttHandle = null;
+            }
             emitState(VOICE_STATES.IDLE, turnId);
             session.activeTurnId = 0;
           }

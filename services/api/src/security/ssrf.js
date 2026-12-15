@@ -19,7 +19,13 @@ export const ALLOWED_EXTERNAL_DOMAINS = Object.freeze([
   // AI Provider APIs
   'api.openai.com',
   'api.anthropic.com',
-  'generativelanguage.googleapis.com'
+  'generativelanguage.googleapis.com',
+  // Voice STT / TTS Provider APIs
+  'api.deepgram.com',
+  'api.elevenlabs.io',
+  'stt.speech.microsoft.com',
+  'tts.speech.microsoft.com',
+  'api.cognitive.microsoft.com'
 ]);
 
 // Private and sensitive IP ranges to block
@@ -88,7 +94,7 @@ export function isPrivateOrBlockedHost(host) {
  * @returns {URL} Parsed and validated URL
  * @throws {Error} With statusCode: 403, errorCode: 'SSRF_BLOCKED'
  */
-export function validateOutboundUrl(rawUrl, allowedDomains = null) {
+export function validateOutboundUrl(rawUrl, allowedDomains = null, { allowWebSockets = false } = {}) {
   if (!rawUrl || typeof rawUrl !== 'string') {
     const error = new Error('Outbound URL must be a valid non-empty string');
     error.statusCode = 400;
@@ -106,17 +112,20 @@ export function validateOutboundUrl(rawUrl, allowedDomains = null) {
     throw error;
   }
 
-  // Only allow HTTP and HTTPS protocols
-  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+  const allowedProtocols = allowWebSockets
+    ? new Set(['https:', 'http:', 'wss:', 'ws:'])
+    : new Set(['https:', 'http:']);
+
+  if (!allowedProtocols.has(parsed.protocol)) {
     const error = new Error(`Unsupported protocol '${parsed.protocol}' for outbound request`);
     error.statusCode = 403;
     error.errorCode = 'SSRF_BLOCKED';
     throw error;
   }
 
-  // In production, force HTTPS for external communication
-  if (process.env.NODE_ENV === 'production' && parsed.protocol !== 'https:') {
-    const error = new Error(`Insecure protocol 'http:' blocked in production; https: is required`);
+  // In production, force encrypted transport (https: or wss:) for external communication
+  if (process.env.NODE_ENV === 'production' && parsed.protocol !== 'https:' && parsed.protocol !== 'wss:') {
+    const error = new Error(`Insecure protocol '${parsed.protocol}' blocked in production; https:/wss: is required`);
     error.statusCode = 403;
     error.errorCode = 'SSRF_BLOCKED';
     throw error;

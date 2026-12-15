@@ -6,6 +6,8 @@ import {
   VoiceSessionClient
 } from '@friday-edith/voice-core';
 import { apiFetch, safeParseJson } from '../lib/apiClient.js';
+import { WebAudioCaptureManager } from '../features/friday/voice/webAudioCapture.js';
+import { WebAudioPlaybackScheduler } from '../features/friday/voice/webAudioPlayback.js';
 
 function resolveVoiceWsUrl(conversationId = null) {
   const qs = conversationId ? `?conversationId=${encodeURIComponent(conversationId)}` : '';
@@ -28,8 +30,13 @@ const INITIAL_VOICE_STATE = {
   partialTranscript: '',
   finalTranscript: '',
   assistantTranscript: '',
+  detectedLanguage: 'en',
+  isCapturingAudio: false,
+  isPlayingAudio: false,
   voiceError: null,
-  _client: null
+  _client: null,
+  _capture: null,
+  _playback: null
 };
 
 export const useVoiceStore = create((set, get) => ({
@@ -89,15 +96,30 @@ export const useVoiceStore = create((set, get) => ({
     }
   },
 
-  connectVoiceSession: async ({ conversationId = null, createSocket = null } = {}) => {
+  connectVoiceSession: async ({ conversationId = null, createSocket = null, captureManager = null, playbackScheduler = null } = {}) => {
     const existing = get()._client;
     if (existing) existing.disconnect();
+    if (get()._capture) await get()._capture.stop();
+    if (get()._playback) await get()._playback.destroy();
+
+    const playback = playbackScheduler || new WebAudioPlaybackScheduler({
+      onPlaybackStateChange: (playing) => set({ isPlayingAudio: playing }),
+      onError: (err) => set({ voiceError: err?.message || 'Audio playback failed.' })
+    });
+
+    const capture = captureManager || new WebAudioCaptureManager({
+      onFrame: (b64) => get().sendVoiceAudioFrame(b64),
+      onError: (err) => set({ isCapturingAudio: false, voiceError: err?.message || 'Microphone capture failed.' })
+    });
 
     const wsUrl = resolveVoiceWsUrl(conversationId);
     const client = new VoiceSessionClient({
       url: wsUrl,
       createSocket,
       onStateChange: (nextState, meta = {}) => {
+        if (nextState === VOICE_STATES.INTERRUPTED) {
+          playback.stop();
+        }
         set({
           voiceState: nextState,
           ...(meta.error ? { voiceError: meta.error } : {})
@@ -113,11 +135,23 @@ export const useVoiceStore = create((set, get) => ({
             voiceError: null
           });
         } else if (msg.type === VOICE_SERVER_EVENTS.STT_PARTIAL) {
-          set({ partialTranscript: msg.text || '' });
+          set({ partialTranscript: msg.text || '', ...(msg.language ? { detectedLanguage: msg.language } : {}) });
         } else if (msg.type === VOICE_SERVER_EVENTS.STT_FINAL) {
-          set({ finalTranscript: msg.text || '', partialTranscript: '' });
+          set({
+            finalTranscript: msg.text || '',
+            partialTranscript: '',
+            ...(msg.language ? { detectedLanguage: msg.language } : {})
+          });
         } else if (msg.type === VOICE_SERVER_EVENTS.ASSISTANT_TEXT) {
           set({ assistantTranscript: msg.text || '' });
+        } else if (msg.type === VOICE_SERVER_EVENTS.TTS_AUDIO) {
+          playback.enqueueChunk({
+            turnId: msg.turnId,
+            seq: msg.seq,
+            audioBase64: msg.audioBase64,
+            sampleRate: msg.sampleRate || 16000,
+            sinkId: get().voiceSettings.preferredOutputDeviceId || null
+          });
         } else if (msg.type === VOICE_SERVER_EVENTS.ERROR) {
           set({ voiceError: msg.message || 'Voice session encountered an error.' });
         }
@@ -125,17 +159,24 @@ export const useVoiceStore = create((set, get) => ({
     });
 
     client.connect();
-    set({ _client: client, activeConversationId: conversationId, voiceError: null });
+    set({
+      _client: client,
+      _capture: capture,
+      _playback: playback,
+      activeConversationId: conversationId,
+      voiceError: null
+    });
     return client;
   },
 
   startVoiceTurn: ({ activationMode = 'ptt' } = {}) => {
-    const { _client, voiceSettings } = get();
+    const { _client, _playback, voiceSettings } = get();
     if (!_client) return 0;
     const turnId = _client.startTurn({
       activationMode,
       languageMode: voiceSettings.languageMode || 'auto'
     });
+    if (_playback) _playback.beginTurn(turnId);
     set({
       activeTurnId: turnId,
       partialTranscript: '',
@@ -144,6 +185,36 @@ export const useVoiceStore = create((set, get) => ({
       voiceError: null
     });
     return turnId;
+  },
+
+  startMicrophoneTurn: async ({ activationMode = 'ptt' } = {}) => {
+    const { _client, _capture, voiceSettings } = get();
+    if (!_client || !_capture) return 0;
+    const turnId = get().startVoiceTurn({ activationMode });
+    if (!turnId) return 0;
+    const started = await _capture.start({ deviceId: voiceSettings.preferredInputDeviceId || null });
+    if (!started) {
+      _client.interrupt();
+      set({ isCapturingAudio: false });
+      return 0;
+    }
+    set({ isCapturingAudio: true });
+    return turnId;
+  },
+
+  stopMicrophoneTurn: async ({ speakText = null } = {}) => {
+    const { _capture, _client } = get();
+    if (_capture) await _capture.stop();
+    set({ isCapturingAudio: false });
+    if (!_client) return false;
+    if (speakText) {
+      return _client.send({
+        type: 'turn.end',
+        turnId: _client.turnTracker.activeTurnId,
+        speakText
+      });
+    }
+    return _client.endTurn();
   },
 
   sendVoiceAudioFrame: (pcmBase64) => {
@@ -159,16 +230,27 @@ export const useVoiceStore = create((set, get) => ({
   },
 
   interruptVoice: () => {
-    const client = get()._client;
-    if (!client) return 0;
-    return client.interrupt();
+    const { _client, _capture, _playback } = get();
+    if (_capture && _capture.isCapturing) {
+      _capture.stop();
+      set({ isCapturingAudio: false });
+    }
+    if (_playback) _playback.stop();
+    if (!_client) return 0;
+    return _client.interrupt();
   },
 
   disconnectVoiceSession: () => {
-    const client = get()._client;
-    if (client) client.disconnect();
+    const { _client, _capture, _playback } = get();
+    if (_capture) _capture.stop();
+    if (_playback) _playback.destroy();
+    if (_client) _client.disconnect();
     set({
       _client: null,
+      _capture: null,
+      _playback: null,
+      isCapturingAudio: false,
+      isPlayingAudio: false,
       isConnected: false,
       sessionId: null,
       activeTurnId: 0,
@@ -177,8 +259,10 @@ export const useVoiceStore = create((set, get) => ({
   },
 
   resetVoiceStore: () => {
-    const client = get()._client;
-    if (client) client.disconnect();
+    const { _client, _capture, _playback } = get();
+    if (_capture) _capture.stop();
+    if (_playback) _playback.destroy();
+    if (_client) _client.disconnect();
     set({ ...INITIAL_VOICE_STATE });
   }
 }));

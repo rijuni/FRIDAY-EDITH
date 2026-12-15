@@ -71,10 +71,12 @@ authRouter.patch(
   authController.assignRole
 );
 
+const providerEnum = z.enum(['anthropic', 'gemini', 'openai', 'custom', 'deepgram', 'elevenlabs', 'azure_speech']);
+
 const setProviderKeySchema = {
   body: z
     .object({
-      provider: z.enum(['anthropic', 'gemini', 'openai', 'custom']),
+      provider: providerEnum,
       apiKey: z.string().trim().min(8).max(500),
       isDefault: z.boolean().optional().default(false)
     })
@@ -83,14 +85,14 @@ const setProviderKeySchema = {
 
 const deleteProviderKeySchema = {
   params: z.object({
-    provider: z.enum(['anthropic', 'gemini', 'openai', 'custom'])
+    provider: providerEnum
   })
 };
 
 const validateProviderKeySchema = {
   body: z
     .object({
-      provider: z.enum(['anthropic', 'gemini', 'openai', 'custom']),
+      provider: providerEnum,
       apiKey: z.string().trim().min(8).max(500).optional()
     })
     .strict()

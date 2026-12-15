@@ -1,9 +1,81 @@
 import { config } from '../../config/index.js';
 import { prisma } from '../../repositories/prisma.js';
 import { encryptSecret, decryptSecret, maskSecret } from '../../security/crypto.js';
+import { safeFetch } from '../../security/ssrf.js';
 import { auditService } from '../audit/audit.service.js';
 
-export const SUPPORTED_PROVIDERS = ['anthropic', 'gemini', 'openai', 'custom'];
+export const SUPPORTED_PROVIDERS = [
+  'anthropic',
+  'gemini',
+  'openai',
+  'custom',
+  'deepgram',
+  'elevenlabs',
+  'azure_speech'
+];
+
+const AZURE_REGION_RE = /^[a-z0-9-]{2,32}$/;
+
+async function validateVoiceProviderKey(provider, apiKey) {
+  try {
+    if (provider === 'deepgram') {
+      const resp = await safeFetch('https://api.deepgram.com/v1/projects', {
+        method: 'GET',
+        signal: AbortSignal.timeout(10000),
+        headers: { Authorization: `Token ${apiKey}` }
+      }, ['api.deepgram.com']);
+      if (resp.ok) return { valid: true, provider, errorCode: null, message: 'Deepgram credentials verified.' };
+      return {
+        valid: false,
+        provider,
+        errorCode: resp.status === 401 || resp.status === 403 ? 'PROVIDER_AUTH_FAILED' : 'PROVIDER_UNAVAILABLE',
+        message: 'Deepgram API rejected credentials.'
+      };
+    }
+
+    if (provider === 'elevenlabs') {
+      const resp = await safeFetch('https://api.elevenlabs.io/v1/user', {
+        method: 'GET',
+        signal: AbortSignal.timeout(10000),
+        headers: { 'xi-api-key': apiKey }
+      }, ['api.elevenlabs.io']);
+      if (resp.ok) return { valid: true, provider, errorCode: null, message: 'ElevenLabs credentials verified.' };
+      return {
+        valid: false,
+        provider,
+        errorCode: resp.status === 401 || resp.status === 403 ? 'PROVIDER_AUTH_FAILED' : 'PROVIDER_UNAVAILABLE',
+        message: 'ElevenLabs API rejected credentials.'
+      };
+    }
+
+    if (provider === 'azure_speech') {
+      const region = String(process.env.AZURE_SPEECH_REGION || '').trim().toLowerCase();
+      if (!AZURE_REGION_RE.test(region)) {
+        return { valid: false, provider, errorCode: 'PROVIDER_NOT_CONFIGURED', message: 'AZURE_SPEECH_REGION is not configured.' };
+      }
+      const resp = await safeFetch(`https://${region}.api.cognitive.microsoft.com/sts/v1.0/issueToken`, {
+        method: 'POST',
+        signal: AbortSignal.timeout(10000),
+        headers: { 'Ocp-Apim-Subscription-Key': apiKey }
+      }, ['api.cognitive.microsoft.com']);
+      if (resp.ok) return { valid: true, provider, errorCode: null, message: 'Azure Speech credentials verified.' };
+      return {
+        valid: false,
+        provider,
+        errorCode: resp.status === 401 || resp.status === 403 ? 'PROVIDER_AUTH_FAILED' : 'PROVIDER_UNAVAILABLE',
+        message: 'Azure Speech rejected subscription key.'
+      };
+    }
+  } catch (err) {
+    return {
+      valid: false,
+      provider,
+      errorCode: 'PROVIDER_UNAVAILABLE',
+      message: err?.message || `Unable to reach ${provider} verification endpoint.`
+    };
+  }
+  return null;
+}
 
 export class ProviderKeyService {
   /**
@@ -279,33 +351,37 @@ export class ProviderKeyService {
       };
     }
 
-    const aiUrl = process.env.FRIDAY_AI_SERVICE_URL || config.FRIDAY_AI_SERVICE_URL;
     let validation;
-    try {
-      const resp = await fetch(`${aiUrl}/v1/chat/validate-key`, {
-        method: 'POST',
-        signal: AbortSignal.timeout(Math.min(config.AI_REQUEST_TIMEOUT_MS, 15000)),
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Internal-Service-Token': config.INTERNAL_SERVICE_SECRET,
-          'X-User-Id': userId || 'system'
-        },
-        body: JSON.stringify({ provider: normalizedProvider, api_key: keyToValidate })
-      });
-      const payload = await resp.json().catch(() => null);
-      validation = payload?.data || {
-        valid: false,
-        provider: normalizedProvider,
-        errorCode: 'AI_UPSTREAM_ERROR',
-        message: 'Unable to validate credentials with AI service.'
-      };
-    } catch {
-      validation = {
-        valid: false,
-        provider: normalizedProvider,
-        errorCode: 'AI_SERVICE_UNAVAILABLE',
-        message: 'F.R.I.D.A.Y. AI service is unreachable for credential verification.'
-      };
+    if (['deepgram', 'elevenlabs', 'azure_speech'].includes(normalizedProvider)) {
+      validation = await validateVoiceProviderKey(normalizedProvider, keyToValidate);
+    } else {
+      const aiUrl = process.env.FRIDAY_AI_SERVICE_URL || config.FRIDAY_AI_SERVICE_URL;
+      try {
+        const resp = await fetch(`${aiUrl}/v1/chat/validate-key`, {
+          method: 'POST',
+          signal: AbortSignal.timeout(Math.min(config.AI_REQUEST_TIMEOUT_MS, 15000)),
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Internal-Service-Token': config.INTERNAL_SERVICE_SECRET,
+            'X-User-Id': userId || 'system'
+          },
+          body: JSON.stringify({ provider: normalizedProvider, api_key: keyToValidate })
+        });
+        const payload = await resp.json().catch(() => null);
+        validation = payload?.data || {
+          valid: false,
+          provider: normalizedProvider,
+          errorCode: 'AI_UPSTREAM_ERROR',
+          message: 'Unable to validate credentials with AI service.'
+        };
+      } catch {
+        validation = {
+          valid: false,
+          provider: normalizedProvider,
+          errorCode: 'AI_SERVICE_UNAVAILABLE',
+          message: 'F.R.I.D.A.Y. AI service is unreachable for credential verification.'
+        };
+      }
     }
 
     if (userId) {
@@ -356,6 +432,12 @@ export class ProviderKeyService {
       envKey = process.env.GEMINI_API_KEY || null;
     } else if (normalizedProvider === 'openai') {
       envKey = process.env.OPENAI_API_KEY || null;
+    } else if (normalizedProvider === 'deepgram') {
+      envKey = process.env.DEEPGRAM_API_KEY || null;
+    } else if (normalizedProvider === 'elevenlabs') {
+      envKey = process.env.ELEVENLABS_API_KEY || null;
+    } else if (normalizedProvider === 'azure_speech') {
+      envKey = process.env.AZURE_SPEECH_KEY || null;
     }
 
     if (envKey) {
