@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { z } from 'zod';
+import { GLOBAL_PTT_SHORTCUT_RE } from '@friday-edith/voice-core';
 import { validate } from '../../middleware/validate.js';
 import { prisma } from '../../repositories/prisma.js';
 import {
@@ -29,7 +30,10 @@ const updateVoiceSettingsSchema = {
     echoCancellationEnabled: z.boolean().optional(),
     noiseSuppressionEnabled: z.boolean().optional(),
     autoGainControlEnabled: z.boolean().optional(),
-    interruptionSensitivity: z.number().min(0.1).max(0.95).optional()
+    interruptionSensitivity: z.number().min(0.1).max(0.95).optional(),
+    globalPttShortcut: z.string().trim().min(3).max(80).regex(GLOBAL_PTT_SHORTCUT_RE, 'Invalid global PTT shortcut accelerator').optional(),
+    closeToTray: z.boolean().optional(),
+    startMinimized: z.boolean().optional()
   }).strict().refine((v) => Object.keys(v).length > 0, 'At least one voice setting must be provided')
 };
 

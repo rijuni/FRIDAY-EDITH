@@ -31,6 +31,9 @@ function serializeVoiceSettings(row) {
     noiseSuppressionEnabled: typeof row.noiseSuppressionEnabled === 'boolean' ? row.noiseSuppressionEnabled : DEFAULT_VOICE_SETTINGS.noiseSuppressionEnabled,
     autoGainControlEnabled: typeof row.autoGainControlEnabled === 'boolean' ? row.autoGainControlEnabled : DEFAULT_VOICE_SETTINGS.autoGainControlEnabled,
     interruptionSensitivity: typeof row.interruptionSensitivity === 'number' ? row.interruptionSensitivity : DEFAULT_VOICE_SETTINGS.interruptionSensitivity,
+    globalPttShortcut: row.globalPttShortcut || DEFAULT_VOICE_SETTINGS.globalPttShortcut,
+    closeToTray: typeof row.closeToTray === 'boolean' ? row.closeToTray : DEFAULT_VOICE_SETTINGS.closeToTray,
+    startMinimized: typeof row.startMinimized === 'boolean' ? row.startMinimized : DEFAULT_VOICE_SETTINGS.startMinimized,
     updatedAt: row.updatedAt
   };
 }
@@ -62,6 +65,9 @@ export async function upsertUserVoiceSettings({ userId, updates, ip = null }) {
   if (updates.noiseSuppressionEnabled !== undefined) data.noiseSuppressionEnabled = Boolean(updates.noiseSuppressionEnabled);
   if (updates.autoGainControlEnabled !== undefined) data.autoGainControlEnabled = Boolean(updates.autoGainControlEnabled);
   if (updates.interruptionSensitivity !== undefined) data.interruptionSensitivity = updates.interruptionSensitivity;
+  if (updates.globalPttShortcut !== undefined) data.globalPttShortcut = updates.globalPttShortcut;
+  if (updates.closeToTray !== undefined) data.closeToTray = Boolean(updates.closeToTray);
+  if (updates.startMinimized !== undefined) data.startMinimized = Boolean(updates.startMinimized);
 
   const updated = await prisma.userVoiceSetting.upsert({
     where: { userId },

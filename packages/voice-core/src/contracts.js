@@ -66,6 +66,8 @@ export const VOICE_SERVER_EVENTS = Object.freeze({
   PONG: 'pong'
 });
 
+export const GLOBAL_PTT_SHORTCUT_RE = /^(?:(?:CommandOrControl|Control|Ctrl|Alt|Option|Shift|Super|Meta)\+){1,3}(?:Space|Tab|Enter|Backspace|Delete|Insert|Home|End|PageUp|PageDown|Up|Down|Left|Right|F[1-9]|F1[0-9]|F2[0-4]|[A-Z0-9]|[\[\]\\;',./`=-])$/;
+
 export const DEFAULT_VOICE_SETTINGS = Object.freeze({
   languageMode: 'auto',
   sttProvider: 'deepgram',
@@ -84,5 +86,8 @@ export const DEFAULT_VOICE_SETTINGS = Object.freeze({
   echoCancellationEnabled: true,
   noiseSuppressionEnabled: true,
   autoGainControlEnabled: true,
-  interruptionSensitivity: 0.65
+  interruptionSensitivity: 0.65,
+  globalPttShortcut: 'CommandOrControl+Shift+Space',
+  closeToTray: true,
+  startMinimized: false
 });

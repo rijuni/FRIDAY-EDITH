@@ -39,6 +39,55 @@ export function buildAudioConstraints({
 }
 
 /**
+ * Enumerates available audio input (microphone) and output (speaker) devices using
+ * Chromium / Web MediaDevices APIs, providing readable fallback labels when permissions
+ * are not yet granted.
+ */
+export async function enumerateAudioDevices(mediaDevicesApi = globalThis.navigator?.mediaDevices) {
+  if (!mediaDevicesApi || typeof mediaDevicesApi.enumerateDevices !== 'function') {
+    return { inputs: [], outputs: [] };
+  }
+  const devices = await mediaDevicesApi.enumerateDevices();
+  const inputs = [];
+  const outputs = [];
+
+  for (const d of devices || []) {
+    if (!d || typeof d.deviceId !== 'string') continue;
+    if (d.kind === 'audioinput') {
+      inputs.push({
+        deviceId: d.deviceId,
+        label: d.label || (d.deviceId === 'default' ? 'System Default Microphone' : `Microphone ${inputs.length + 1}`),
+        groupId: d.groupId || ''
+      });
+    } else if (d.kind === 'audiooutput') {
+      outputs.push({
+        deviceId: d.deviceId,
+        label: d.label || (d.deviceId === 'default' ? 'System Default Speaker' : `Speaker ${outputs.length + 1}`),
+        groupId: d.groupId || ''
+      });
+    }
+  }
+  return { inputs, outputs };
+}
+
+/**
+ * Subscribes to hardware/OS audio device changes (plug/unplug, default device switch).
+ */
+export function watchAudioDeviceChanges(onChange, mediaDevicesApi = globalThis.navigator?.mediaDevices) {
+  if (!mediaDevicesApi || typeof mediaDevicesApi.addEventListener !== 'function' || typeof onChange !== 'function') {
+    return () => {};
+  }
+  mediaDevicesApi.addEventListener('devicechange', onChange);
+  return () => {
+    try {
+      mediaDevicesApi.removeEventListener?.('devicechange', onChange);
+    } catch {
+      // ignore
+    }
+  };
+}
+
+/**
  * Browser Web Audio microphone capture manager producing bounded 16 kHz Int16 PCM frames.
  * Emits raw Uint8Array frames to onRawFrame (for local VAD with zero unnecessary base64 work)
  * and base64 frames to onFrame when needed.
@@ -50,6 +99,7 @@ export class WebAudioCaptureManager {
     onFrame = null,
     onRawFrame = null,
     onAudioProcessingStatus = () => {},
+    onDeviceFallback = () => {},
     onDeviceLost = () => {},
     onError = () => {}
   } = {}) {
@@ -58,6 +108,7 @@ export class WebAudioCaptureManager {
     this.onFrame = onFrame;
     this.onRawFrame = onRawFrame;
     this.onAudioProcessingStatus = onAudioProcessingStatus;
+    this.onDeviceFallback = onDeviceFallback;
     this.onDeviceLost = onDeviceLost;
     this.onError = onError;
 
@@ -97,14 +148,34 @@ export class WebAudioCaptureManager {
     }
 
     try {
-      const { constraints, supported } = buildAudioConstraints({
+      let { constraints, supported } = buildAudioConstraints({
         deviceId,
         echoCancellation,
         noiseSuppression,
         autoGainControl
       });
 
-      this.mediaStream = await mediaDevices.getUserMedia({ audio: constraints });
+      try {
+        this.mediaStream = await mediaDevices.getUserMedia({ audio: constraints });
+      } catch (firstErr) {
+        if (deviceId && (firstErr?.name === 'OverconstrainedError' || firstErr?.name === 'NotFoundError')) {
+          const fallbackBuilt = buildAudioConstraints({
+            deviceId: null,
+            echoCancellation,
+            noiseSuppression,
+            autoGainControl
+          });
+          constraints = fallbackBuilt.constraints;
+          supported = fallbackBuilt.supported;
+          this.mediaStream = await mediaDevices.getUserMedia({ audio: constraints });
+          this.onDeviceFallback?.({
+            requestedDeviceId: deviceId,
+            reason: 'Selected microphone is unavailable; switched to system default microphone.'
+          });
+        } else {
+          throw firstErr;
+        }
+      }
 
       const tracks = typeof this.mediaStream.getAudioTracks === 'function'
         ? this.mediaStream.getAudioTracks()

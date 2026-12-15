@@ -134,7 +134,10 @@ test('Phase 4.2 Voice Settings API, WebSocket Auth/Origin Isolation, Turn Lifecy
         echoCancellationEnabled: true,
         noiseSuppressionEnabled: true,
         autoGainControlEnabled: false,
-        interruptionSensitivity: 0.75
+        interruptionSensitivity: 0.75,
+        globalPttShortcut: 'CommandOrControl+Alt+M',
+        closeToTray: false,
+        startMinimized: true
       })
     });
     assert.equal(patchRes.status, 200);
@@ -147,14 +150,24 @@ test('Phase 4.2 Voice Settings API, WebSocket Auth/Origin Isolation, Turn Lifecy
     assert.equal(updatedSettings.minSpeechMs, 240);
     assert.equal(updatedSettings.autoGainControlEnabled, false);
     assert.equal(updatedSettings.interruptionSensitivity, 0.75);
+    assert.equal(updatedSettings.globalPttShortcut, 'CommandOrControl+Alt+M');
+    assert.equal(updatedSettings.closeToTray, false);
+    assert.equal(updatedSettings.startMinimized, true);
 
-    // Reject out-of-range VAD settings cleanly
+    // Reject out-of-range VAD or invalid shortcut settings cleanly
     const badPatch = await fetch(`${baseUrl}/friday/voice/settings`, {
       method: 'PATCH',
       headers: userA.headers,
       body: JSON.stringify({ silenceThresholdMs: 50 })
     });
     assert.equal(badPatch.status, 400);
+
+    const badShortcut = await fetch(`${baseUrl}/friday/voice/settings`, {
+      method: 'PATCH',
+      headers: userA.headers,
+      body: JSON.stringify({ globalPttShortcut: 'Space' })
+    });
+    assert.equal(badShortcut.status, 400);
 
     // 2. Capabilities report without leaking secret values
     const capRes = await fetch(`${baseUrl}/friday/voice/capabilities`, { headers: userA.headers });

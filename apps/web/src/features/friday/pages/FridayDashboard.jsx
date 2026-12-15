@@ -77,13 +77,17 @@ export function FridayDashboard() {
     voiceState,
     isContinuousModeActive,
     isSpeechDetected,
+    isPttActive,
     vadBackend,
     vadFallbackReason,
+    deviceFallbackNotice,
+    shortcutStatus,
     voiceError,
     startContinuousVoice,
     stopContinuousVoice,
     interruptVoice,
-    clearVoiceError
+    clearVoiceError,
+    clearDeviceFallbackNotice
   } = useVoiceStore();
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -150,13 +154,22 @@ export function FridayDashboard() {
 
   useEffect(() => {
     useFridayStore.getState().fetchModels();
+    const voiceApi = useVoiceStore.getState();
+    voiceApi.fetchVoiceSettings();
+    voiceApi.attachDeviceChangeListener();
+    voiceApi.refreshAudioDevices();
+    voiceApi.bindDesktopBridge({
+      getActiveConversationId: () => useFridayStore.getState().activeConversationId
+    });
   }, []);
 
   useEffect(() => () => {
     speechRecognitionRef.current?.abort?.();
     window.speechSynthesis?.cancel?.();
-    if (useVoiceStore.getState().isContinuousModeActive) {
-      useVoiceStore.getState().stopContinuousVoice();
+    const voiceApi = useVoiceStore.getState();
+    voiceApi.unbindDesktopBridge();
+    if (voiceApi.isContinuousModeActive) {
+      voiceApi.stopContinuousVoice();
     }
   }, []);
 
@@ -898,6 +911,52 @@ export function FridayDashboard() {
                       <X className="w-3.5 h-3.5" />
                     </button>
                   </div>
+                </div>
+              )}
+
+              {deviceFallbackNotice && (
+                <div
+                  role="status"
+                  className="flex items-center justify-between gap-3 px-3.5 py-2 rounded-xl bg-amber-500/15 border border-amber-400/35 text-xs text-amber-100 backdrop-blur-xl"
+                >
+                  <span className="truncate">{deviceFallbackNotice}</span>
+                  <button
+                    type="button"
+                    onClick={clearDeviceFallbackNotice}
+                    aria-label="Dismiss audio device notice"
+                    className="p-1 rounded-lg hover:bg-white/10 text-amber-200 hover:text-white shrink-0 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+
+              {shortcutStatus?.error && (
+                <div
+                  role="status"
+                  className="flex items-center justify-between gap-3 px-3.5 py-2 rounded-xl bg-amber-500/15 border border-amber-400/35 text-xs text-amber-100 backdrop-blur-xl"
+                >
+                  <span className="truncate">{shortcutStatus.error}</span>
+                </div>
+              )}
+
+              {isPttActive && !isContinuousModeActive && (
+                <div
+                  role="status"
+                  className="flex items-center justify-between gap-3 px-3.5 py-2 rounded-xl glass-pill border border-emerald-400/40 text-xs text-emerald-100"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping shrink-0" />
+                    <span className="font-semibold uppercase tracking-wide">PTT {voiceState}</span>
+                    <span className="text-emerald-200/80 truncate">Push-to-Talk microphone capturing</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => useVoiceStore.getState().stopPttCapture()}
+                    className="px-2 py-1 rounded-lg bg-red-500/20 hover:bg-red-500/35 text-red-200 text-[11px] font-medium cursor-pointer shrink-0"
+                  >
+                    Stop PTT
+                  </button>
                 </div>
               )}
 

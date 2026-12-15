@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { X, Settings, User, Sliders, Shield, CheckCircle2, AlertCircle, LogOut, Loader2, RefreshCw, Key, Trash2, Eye, EyeOff } from 'lucide-react';
+import { X, Settings, User, Sliders, Shield, CheckCircle2, AlertCircle, LogOut, Loader2, RefreshCw, Key, Trash2, Eye, EyeOff, Mic, Volume2, Monitor } from 'lucide-react';
 import { apiFetch, safeParseJson } from '../../../lib/apiClient.js';
 import { useAuthStore } from '../../../stores/authStore.js';
 import { useFridayStore } from '../../../stores/fridayStore.js';
+import { useVoiceStore } from '../../../stores/voiceStore.js';
 
 const DEFAULT_SYSTEM_PROMPT = 'You are F.R.I.D.A.Y., a high-intelligence AI assistant.';
 
@@ -15,11 +16,30 @@ const SUPPORTED_PROVIDERS = [
 export function FridaySettingsModal({ isOpen, onClose }) {
   const { user, setUser } = useAuthStore();
   const { selectedModel, availableModels, providerMode, isLoadingModels, fetchModels, systemPrompt, temperature, setPreferences } = useFridayStore();
+  const {
+    voiceSettings,
+    inputDevices,
+    outputDevices,
+    isDesktopApp,
+    shortcutStatus,
+    fetchVoiceSettings,
+    updateVoiceSettings,
+    refreshAudioDevices
+  } = useVoiceStore();
 
   const [displayName, setDisplayName] = useState(user?.name || '');
   const [modelChoice, setModelChoice] = useState(selectedModel || 'gpt-4o');
   const [promptText, setPromptText] = useState(systemPrompt || DEFAULT_SYSTEM_PROMPT);
   const [tempValue, setTempValue] = useState(temperature ?? 0.7);
+  const [micDeviceId, setMicDeviceId] = useState(voiceSettings?.preferredInputDeviceId || '');
+  const [speakerDeviceId, setSpeakerDeviceId] = useState(voiceSettings?.preferredOutputDeviceId || '');
+  const [voiceLang, setVoiceLang] = useState(voiceSettings?.languageMode || 'auto');
+  const [pttModeChoice, setPttModeChoice] = useState(voiceSettings?.pttMode || 'hold');
+  const [globalShortcutDraft, setGlobalShortcutDraft] = useState(
+    voiceSettings?.globalPttShortcut || 'CommandOrControl+Shift+Space'
+  );
+  const [closeToTrayDraft, setCloseToTrayDraft] = useState(voiceSettings?.closeToTray !== false);
+  const [startMinimizedDraft, setStartMinimizedDraft] = useState(Boolean(voiceSettings?.startMinimized));
   const [isSaving, setIsSaving] = useState(false);
   const [isRevokingSessions, setIsRevokingSessions] = useState(false);
   const [statusMsg, setStatusMsg] = useState(null);
@@ -59,10 +79,30 @@ export function FridaySettingsModal({ isOpen, onClose }) {
     setModelChoice(selectedModel || 'gpt-4o');
     setPromptText(systemPrompt || DEFAULT_SYSTEM_PROMPT);
     setTempValue(temperature ?? 0.7);
+    setMicDeviceId(voiceSettings?.preferredInputDeviceId || '');
+    setSpeakerDeviceId(voiceSettings?.preferredOutputDeviceId || '');
+    setVoiceLang(voiceSettings?.languageMode || 'auto');
+    setPttModeChoice(voiceSettings?.pttMode || 'hold');
+    setGlobalShortcutDraft(voiceSettings?.globalPttShortcut || 'CommandOrControl+Shift+Space');
+    setCloseToTrayDraft(voiceSettings?.closeToTray !== false);
+    setStartMinimizedDraft(Boolean(voiceSettings?.startMinimized));
     setStatusMsg(null);
     setErrorMsg(null);
     fetchProviderKeys();
+    fetchVoiceSettings?.();
+    refreshAudioDevices?.();
   }, [isOpen, user?.name, selectedModel, systemPrompt, temperature]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setMicDeviceId(voiceSettings?.preferredInputDeviceId || '');
+    setSpeakerDeviceId(voiceSettings?.preferredOutputDeviceId || '');
+    setVoiceLang(voiceSettings?.languageMode || 'auto');
+    setPttModeChoice(voiceSettings?.pttMode || 'hold');
+    setGlobalShortcutDraft(voiceSettings?.globalPttShortcut || 'CommandOrControl+Shift+Space');
+    setCloseToTrayDraft(voiceSettings?.closeToTray !== false);
+    setStartMinimizedDraft(Boolean(voiceSettings?.startMinimized));
+  }, [isOpen, voiceSettings]);
 
   useEffect(() => {
     if (isOpen) fetchModels();
@@ -225,7 +265,25 @@ export function FridaySettingsModal({ isOpen, onClose }) {
         temperature: Number(tempValue)
       });
 
-      setStatusMsg('Settings applied for this session. Model and system prompt are stored with a conversation after you send a message; temperature remains session-only.');
+      const voiceUpdates = {
+        preferredInputDeviceId: micDeviceId || null,
+        preferredOutputDeviceId: speakerDeviceId || null,
+        languageMode: voiceLang,
+        pttMode: pttModeChoice,
+        ...(isDesktopApp || (typeof window !== 'undefined' && window.fridayDesktop?.isDesktop)
+          ? {
+              globalPttShortcut: globalShortcutDraft.trim(),
+              closeToTray: closeToTrayDraft,
+              startMinimized: startMinimizedDraft
+            }
+          : {})
+      };
+      const updatedVoice = await updateVoiceSettings(voiceUpdates);
+      if (!updatedVoice && useVoiceStore.getState().voiceError) {
+        throw new Error(useVoiceStore.getState().voiceError);
+      }
+
+      setStatusMsg('Settings saved. Voice, audio device, and session preferences are active.');
     } catch (err) {
       setErrorMsg(err?.message || 'Failed to save settings.');
     } finally {
@@ -418,6 +476,160 @@ export function FridaySettingsModal({ isOpen, onClose }) {
               />
             </div>
           </div>
+
+          {/* Voice & Audio Devices Section */}
+          <div className="p-4 rounded-2xl frosted-glass-card space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 text-purple-300 font-semibold">
+                <Mic className="w-3.5 h-3.5" />
+                <span>Voice &amp; Audio Devices</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => refreshAudioDevices?.()}
+                className="inline-flex items-center gap-1 text-[11px] text-slate-300 hover:text-white underline cursor-pointer"
+              >
+                <RefreshCw className="w-3 h-3" />
+                <span>Refresh Devices</span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label htmlFor="friday-mic-device" className="block text-[11px] text-slate-400 mb-1">
+                  Microphone (Input)
+                </label>
+                <select
+                  id="friday-mic-device"
+                  value={micDeviceId}
+                  onChange={(e) => setMicDeviceId(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-black/30 border border-white/15 text-slate-100 focus:outline-none focus:border-purple-400 cursor-pointer"
+                >
+                  <option value="" className="bg-[#120d24]">System Default Microphone</option>
+                  {inputDevices.map((dev) => (
+                    <option key={dev.deviceId} value={dev.deviceId} className="bg-[#120d24]">
+                      {dev.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label htmlFor="friday-speaker-device" className="flex items-center gap-1 text-[11px] text-slate-400 mb-1">
+                  <Volume2 className="w-3 h-3" />
+                  <span>Speaker (Output)</span>
+                </label>
+                <select
+                  id="friday-speaker-device"
+                  value={speakerDeviceId}
+                  onChange={(e) => setSpeakerDeviceId(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-black/30 border border-white/15 text-slate-100 focus:outline-none focus:border-purple-400 cursor-pointer"
+                >
+                  <option value="" className="bg-[#120d24]">System Default Speaker</option>
+                  {outputDevices.map((dev) => (
+                    <option key={dev.deviceId} value={dev.deviceId} className="bg-[#120d24]">
+                      {dev.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label htmlFor="friday-voice-lang" className="block text-[11px] text-slate-400 mb-1">
+                  Voice Language
+                </label>
+                <select
+                  id="friday-voice-lang"
+                  value={voiceLang}
+                  onChange={(e) => setVoiceLang(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-black/30 border border-white/15 text-slate-100 focus:outline-none focus:border-purple-400 cursor-pointer"
+                >
+                  <option value="auto" className="bg-[#120d24]">Auto (English + Hindi)</option>
+                  <option value="en" className="bg-[#120d24]">English (en)</option>
+                  <option value="hi" className="bg-[#120d24]">Hindi (hi)</option>
+                </select>
+              </div>
+
+              <div>
+                <label htmlFor="friday-ptt-mode" className="block text-[11px] text-slate-400 mb-1">
+                  Push-to-Talk Mode
+                </label>
+                <select
+                  id="friday-ptt-mode"
+                  value={pttModeChoice}
+                  onChange={(e) => setPttModeChoice(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-black/30 border border-white/15 text-slate-100 focus:outline-none focus:border-purple-400 cursor-pointer"
+                >
+                  <option value="hold" className="bg-[#120d24]">Hold to Talk</option>
+                  <option value="toggle" className="bg-[#120d24]">Press to Toggle</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          {/* Windows Desktop App & Global PTT Section (visible when running inside Electron) */}
+          {(isDesktopApp || (typeof window !== 'undefined' && window.fridayDesktop?.isDesktop)) && (
+            <div className="p-4 rounded-2xl frosted-glass-card space-y-3">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2 text-cyan-300 font-semibold">
+                  <Monitor className="w-3.5 h-3.5" />
+                  <span>Windows Desktop &amp; Global PTT</span>
+                </div>
+                {shortcutStatus && (
+                  <span
+                    className={`text-[10px] px-2 py-0.5 rounded-full border font-mono ${
+                      shortcutStatus.registered
+                        ? 'text-emerald-300 bg-emerald-500/15 border-emerald-400/30'
+                        : 'text-amber-200 bg-amber-500/15 border-amber-400/35'
+                    }`}
+                  >
+                    {shortcutStatus.registered ? 'Shortcut Active' : 'Shortcut Conflict'}
+                  </span>
+                )}
+              </div>
+
+              <div>
+                <label htmlFor="friday-global-ptt-shortcut" className="block text-[11px] text-slate-400 mb-1">
+                  Global Push-to-Talk Shortcut
+                </label>
+                <input
+                  id="friday-global-ptt-shortcut"
+                  type="text"
+                  value={globalShortcutDraft}
+                  onChange={(e) => setGlobalShortcutDraft(e.target.value)}
+                  placeholder="CommandOrControl+Shift+Space"
+                  className="w-full px-3 py-2 rounded-xl bg-black/30 border border-white/15 text-slate-100 font-mono focus:outline-none focus:border-cyan-400"
+                />
+                <p className="text-[10px] text-slate-400 mt-1">
+                  Works while Friday is minimized or another app is focused (e.g., CommandOrControl+Shift+Space, CommandOrControl+Alt+M).
+                </p>
+                {shortcutStatus?.error && (
+                  <p className="text-[11px] text-amber-300 mt-1">{shortcutStatus.error}</p>
+                )}
+              </div>
+
+              <div className="space-y-2 pt-1">
+                <label className="flex items-center gap-2 text-slate-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={closeToTrayDraft}
+                    onChange={(e) => setCloseToTrayDraft(e.target.checked)}
+                    className="accent-purple-500"
+                  />
+                  <span>Minimize to Windows System Tray when closing window</span>
+                </label>
+                <label className="flex items-center gap-2 text-slate-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={startMinimizedDraft}
+                    onChange={(e) => setStartMinimizedDraft(e.target.checked)}
+                    className="accent-purple-500"
+                  />
+                  <span>Start Friday minimized in System Tray</span>
+                </label>
+              </div>
+            </div>
+          )}
 
           {/* AI Provider Keys (Secret Vault) Section */}
           <div className="p-4 rounded-2xl frosted-glass-card space-y-3">

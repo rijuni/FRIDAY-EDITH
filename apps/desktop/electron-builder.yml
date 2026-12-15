@@ -1,0 +1,41 @@
+appId: com.friday.desktop
+productName: Friday
+copyright: Copyright © 2026 F.R.I.D.A.Y. Platform
+electronVersion: "35.7.5"
+directories:
+  output: release
+  buildResources: assets
+asar: true
+files:
+  - src/**/*
+  - assets/**/*
+  - package.json
+  - "!tests/**"
+  - "!scripts/**"
+  - "!**/*.test.js"
+  - "!**/.env*"
+  - "!**/backups/**"
+extraResources:
+  - from: ../web/dist
+    to: web-dist
+    filter:
+      - "**/*"
+      - "!**/*.map"
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: assets/icons/friday.ico
+  artifactName: Friday-Setup-${version}-${arch}.${ext}
+  signAndEditExecutable: false
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Friday
+  installerIcon: assets/icons/friday.ico
+  uninstallerIcon: assets/icons/friday.ico
+  deleteAppDataOnUninstall: false

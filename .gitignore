@@ -36,6 +36,7 @@ build/
 .output/
 *.tsbuildinfo
 apps/web/public/vad/
+apps/desktop/release/
 
 # Databases & Persistence
 *.sqlite

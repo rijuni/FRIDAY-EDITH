@@ -395,6 +395,9 @@ model UserVoiceSetting {
   noiseSuppressionEnabled Boolean  @default(true)
   autoGainControlEnabled  Boolean  @default(true)
   interruptionSensitivity Float    @default(0.65)
+  globalPttShortcut       String   @default("CommandOrControl+Shift+Space")
+  closeToTray             Boolean  @default(true)
+  startMinimized          Boolean  @default(false)
   createdAt               DateTime @default(now())
   updatedAt               DateTime @updatedAt
 

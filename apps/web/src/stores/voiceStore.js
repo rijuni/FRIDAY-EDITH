@@ -9,7 +9,11 @@ import {
 import { apiFetch, safeParseJson } from '../lib/apiClient.js';
 import { uint8ArrayToBase64 } from '../features/friday/voice/audioUtils.js';
 import { LocalVadManager } from '../features/friday/voice/sileroVadClient.js';
-import { WebAudioCaptureManager } from '../features/friday/voice/webAudioCapture.js';
+import {
+  WebAudioCaptureManager,
+  enumerateAudioDevices,
+  watchAudioDeviceChanges
+} from '../features/friday/voice/webAudioCapture.js';
 import { WebAudioPlaybackScheduler } from '../features/friday/voice/webAudioPlayback.js';
 
 function resolveVoiceWsUrl(conversationId = null) {
@@ -44,19 +48,86 @@ const INITIAL_VOICE_STATE = {
   vadInferenceMs: null,
   lastInterruptLatencyMs: null,
   audioProcessingStatus: null,
+  inputDevices: [],
+  outputDevices: [],
+  deviceFallbackNotice: null,
+  isPttActive: false,
+  isDesktopApp: false,
+  desktopInfo: null,
+  shortcutStatus: null,
   voiceError: null,
   _client: null,
   _capture: null,
   _playback: null,
   _vad: null,
   _turnDetector: null,
-  _serverTurnFinished: false
+  _serverTurnFinished: false,
+  _desktopBridge: null,
+  _desktopUnsubscribers: [],
+  _deviceWatchUnsubscribe: null
 };
 
 export const useVoiceStore = create((set, get) => ({
   ...INITIAL_VOICE_STATE,
 
   clearVoiceError: () => set({ voiceError: null }),
+  clearDeviceFallbackNotice: () => set({ deviceFallbackNotice: null }),
+
+  _syncDesktopVoiceState: (bridgeArg = null) => {
+    const bridge = bridgeArg || get()._desktopBridge || (typeof window !== 'undefined' ? window.fridayDesktop : null);
+    if (!bridge || typeof bridge.syncVoiceState !== 'function') return;
+    const s = get();
+    bridge.syncVoiceState({
+      voiceState: s.voiceState,
+      isConnected: s.isConnected,
+      isCapturingAudio: s.isCapturingAudio,
+      isContinuousModeActive: s.isContinuousModeActive,
+      pttMode: s.voiceSettings?.pttMode || 'hold'
+    });
+  },
+
+  refreshAudioDevices: async ({ mediaDevicesApi = undefined } = {}) => {
+    try {
+      const { inputs, outputs } = await enumerateAudioDevices(mediaDevicesApi);
+      const cur = get();
+      const prefIn = cur.voiceSettings?.preferredInputDeviceId;
+      const prefOut = cur.voiceSettings?.preferredOutputDeviceId;
+      let notice = cur.deviceFallbackNotice;
+
+      if (prefIn && inputs.length > 0 && !inputs.some((d) => d.deviceId === prefIn)) {
+        notice = 'Preferred microphone was disconnected; using system default microphone.';
+        set({
+          voiceSettings: { ...cur.voiceSettings, preferredInputDeviceId: null },
+          deviceFallbackNotice: notice
+        });
+      }
+      if (prefOut && outputs.length > 0 && !outputs.some((d) => d.deviceId === prefOut)) {
+        notice = 'Preferred speaker was disconnected; using system default speaker.';
+        set({
+          voiceSettings: { ...get().voiceSettings, preferredOutputDeviceId: null },
+          deviceFallbackNotice: notice
+        });
+        if (cur._playback?.audioContext && typeof cur._playback.audioContext.setSinkId === 'function') {
+          try { await cur._playback.audioContext.setSinkId(''); } catch { /* ignore */ }
+        }
+      }
+
+      set({ inputDevices: inputs, outputDevices: outputs });
+      return { inputs, outputs };
+    } catch {
+      return { inputs: [], outputs: [] };
+    }
+  },
+
+  attachDeviceChangeListener: ({ mediaDevicesApi = undefined } = {}) => {
+    const prevUnsub = get()._deviceWatchUnsubscribe;
+    if (typeof prevUnsub === 'function') prevUnsub();
+    const unsub = watchAudioDeviceChanges(() => {
+      get().refreshAudioDevices({ mediaDevicesApi });
+    }, mediaDevicesApi);
+    set({ _deviceWatchUnsubscribe: unsub });
+    return unsub;
+  },
 
   fetchVoiceSettings: async () => {
     set({ isLoadingSettings: true, voiceError: null });
@@ -66,8 +137,26 @@ export const useVoiceStore = create((set, get) => ({
       if (!res.ok || !payload?.data?.settings) {
         throw new Error(payload?.message || 'Unable to load voice preferences.');
       }
-      set({ voiceSettings: payload.data.settings, isLoadingSettings: false });
-      return payload.data.settings;
+      const nextSettings = { ...DEFAULT_VOICE_SETTINGS, ...payload.data.settings };
+      set({ voiceSettings: nextSettings, isLoadingSettings: false });
+      const bridge = get()._desktopBridge || (typeof window !== 'undefined' ? window.fridayDesktop : null);
+      if (bridge?.isDesktop && typeof bridge.updateSettings === 'function') {
+        try {
+          const syncRes = await bridge.updateSettings({
+            globalPttShortcut: nextSettings.globalPttShortcut,
+            pttMode: nextSettings.pttMode,
+            closeToTray: nextSettings.closeToTray,
+            startMinimized: nextSettings.startMinimized
+          });
+          if (syncRes?.shortcutStatus) {
+            set({ shortcutStatus: syncRes.shortcutStatus });
+          }
+        } catch {
+          // Ignore desktop sync error when offline/testing
+        }
+      }
+      get()._syncDesktopVoiceState();
+      return nextSettings;
     } catch (err) {
       set({ isLoadingSettings: false, voiceError: err?.message || 'Unable to load voice preferences.' });
       return null;
@@ -85,11 +174,40 @@ export const useVoiceStore = create((set, get) => ({
       if (!res.ok || !payload?.data?.settings) {
         throw new Error(payload?.message || 'Unable to save voice preferences.');
       }
-      const nextSettings = payload.data.settings;
+      const nextSettings = { ...DEFAULT_VOICE_SETTINGS, ...payload.data.settings };
       set({ voiceSettings: nextSettings });
-      const { _client, _turnDetector } = get();
+      const { _client, _turnDetector, _playback } = get();
       if (_client) _client.updateConfig(nextSettings);
       if (_turnDetector) _turnDetector.updateOptions(nextSettings);
+      if (
+        updates.preferredOutputDeviceId !== undefined
+        && _playback?.audioContext
+        && typeof _playback.audioContext.setSinkId === 'function'
+      ) {
+        try {
+          await _playback.audioContext.setSinkId(nextSettings.preferredOutputDeviceId || '');
+        } catch {
+          // Keep current audio sink if browser restricts dynamic switch
+        }
+      }
+
+      const bridge = get()._desktopBridge || (typeof window !== 'undefined' ? window.fridayDesktop : null);
+      const desktopFields = {};
+      for (const key of ['globalPttShortcut', 'pttMode', 'closeToTray', 'startMinimized']) {
+        if (updates[key] !== undefined) desktopFields[key] = nextSettings[key];
+      }
+      if (bridge?.isDesktop && Object.keys(desktopFields).length > 0 && typeof bridge.updateSettings === 'function') {
+        try {
+          const syncRes = await bridge.updateSettings(desktopFields);
+          if (syncRes?.shortcutStatus) {
+            set({ shortcutStatus: syncRes.shortcutStatus });
+          }
+        } catch {
+          // Ignore desktop settings bridge error
+        }
+      }
+
+      get()._syncDesktopVoiceState();
       return nextSettings;
     } catch (err) {
       set({ voiceError: err?.message || 'Unable to save voice preferences.' });
@@ -158,6 +276,12 @@ export const useVoiceStore = create((set, get) => ({
         const cur = get();
         set({ audioProcessingStatus: status });
         cur._turnDetector?.setEchoCancellationActive?.(Boolean(status?.echoCancellationActive));
+      },
+      onDeviceFallback: (info) => {
+        set({
+          deviceFallbackNotice: info?.reason || 'Selected microphone unavailable; fell back to system default.',
+          voiceSettings: { ...get().voiceSettings, preferredInputDeviceId: null }
+        });
       },
       onDeviceLost: (err) => {
         const cur = get();
@@ -233,6 +357,7 @@ export const useVoiceStore = create((set, get) => ({
           voiceState: nextState,
           ...(meta.error ? { voiceError: meta.error } : {})
         });
+        get()._syncDesktopVoiceState();
       },
       onEvent: (msg) => {
         const cur = get();
@@ -246,6 +371,7 @@ export const useVoiceStore = create((set, get) => ({
             voiceSettings: nextSettings,
             voiceError: null
           });
+          get()._syncDesktopVoiceState();
         } else if (msg.type === VOICE_SERVER_EVENTS.STT_PARTIAL) {
           set({ partialTranscript: msg.text || '', ...(msg.language ? { detectedLanguage: msg.language } : {}) });
         } else if (msg.type === VOICE_SERVER_EVENTS.STT_FINAL) {
@@ -487,6 +613,7 @@ export const useVoiceStore = create((set, get) => ({
       voiceState: VOICE_STATES.LISTENING,
       _serverTurnFinished: false
     });
+    get()._syncDesktopVoiceState();
     return true;
   },
 
@@ -508,8 +635,10 @@ export const useVoiceStore = create((set, get) => ({
       _vad: null,
       _turnDetector: null,
       isCapturingAudio: false,
+      isPttActive: false,
       voiceState: VOICE_STATES.IDLE
     });
+    get()._syncDesktopVoiceState();
   },
 
   startVoiceTurn: ({ activationMode = 'ptt' } = {}) => {
@@ -549,15 +678,18 @@ export const useVoiceStore = create((set, get) => ({
     }
     set({
       isCapturingAudio: true,
+      isPttActive: activationMode === 'ptt',
       audioProcessingStatus: _capture.getAudioProcessingStatus?.() || null
     });
+    get()._syncDesktopVoiceState();
     return turnId;
   },
 
   stopMicrophoneTurn: async ({ speakText = null } = {}) => {
     const { _capture, _client } = get();
     if (_capture) await _capture.stop();
-    set({ isCapturingAudio: false });
+    set({ isCapturingAudio: false, isPttActive: false });
+    get()._syncDesktopVoiceState();
     if (!_client) return false;
     if (speakText) {
       return _client.send({
@@ -567,6 +699,146 @@ export const useVoiceStore = create((set, get) => ({
       });
     }
     return _client.endTurn();
+  },
+
+  startPttCapture: async ({
+    conversationId = null,
+    createSocket = null,
+    captureManager = null,
+    playbackScheduler = null
+  } = {}) => {
+    const cur = get();
+    if (cur.isPttActive || (cur.isCapturingAudio && !cur.isContinuousModeActive)) {
+      return cur.activeTurnId;
+    }
+    if (cur.isContinuousModeActive) {
+      await cur.stopContinuousVoice();
+    }
+    if (!get()._client || (conversationId && conversationId !== get().activeConversationId)) {
+      await get().connectVoiceSession({
+        conversationId: conversationId ?? get().activeConversationId,
+        createSocket,
+        captureManager,
+        playbackScheduler
+      });
+    }
+    if (get().voiceState === VOICE_STATES.SPEAKING || get().isPlayingAudio) {
+      get().interruptVoice();
+    }
+    return get().startMicrophoneTurn({ activationMode: 'ptt' });
+  },
+
+  stopPttCapture: async () => {
+    const cur = get();
+    if (!cur.isPttActive && !cur.isCapturingAudio) return false;
+    return cur.stopMicrophoneTurn();
+  },
+
+  togglePttCapture: async (options = {}) => {
+    const cur = get();
+    if (cur.isPttActive || (cur.isCapturingAudio && !cur.isContinuousModeActive)) {
+      return cur.stopPttCapture();
+    }
+    return cur.startPttCapture(options);
+  },
+
+  handleDesktopPttEvent: async (evt, options = {}) => {
+    if (!evt || typeof evt.action !== 'string') return false;
+    if (evt.action === 'start') {
+      return get().startPttCapture(options);
+    }
+    if (evt.action === 'stop') {
+      return get().stopPttCapture();
+    }
+    if (evt.action === 'toggle') {
+      return get().togglePttCapture(options);
+    }
+    return false;
+  },
+
+  unbindDesktopBridge: () => {
+    const unsubs = get()._desktopUnsubscribers || [];
+    for (const fn of unsubs) {
+      try { fn(); } catch { /* ignore */ }
+    }
+    set({ _desktopUnsubscribers: [], _desktopBridge: null });
+  },
+
+  bindDesktopBridge: ({ bridge = null, getActiveConversationId = () => get().activeConversationId } = {}) => {
+    const resolvedBridge = bridge || (typeof window !== 'undefined' ? window.fridayDesktop : null);
+    if (!resolvedBridge || !resolvedBridge.isDesktop) return false;
+
+    get().unbindDesktopBridge();
+
+    const unsubscribers = [];
+    if (typeof resolvedBridge.onPttEvent === 'function') {
+      unsubscribers.push(
+        resolvedBridge.onPttEvent((evt) => {
+          get().handleDesktopPttEvent(evt, { conversationId: getActiveConversationId() });
+        })
+      );
+    }
+    if (typeof resolvedBridge.onTrayCommand === 'function') {
+      unsubscribers.push(
+        resolvedBridge.onTrayCommand(async (cmd) => {
+          if (!cmd || typeof cmd.action !== 'string') return;
+          if (cmd.action === 'start-voice') {
+            await get().startContinuousVoice({ conversationId: getActiveConversationId() });
+          } else if (cmd.action === 'stop-voice') {
+            if (get().isContinuousModeActive) {
+              await get().stopContinuousVoice();
+            } else if (get().isPttActive || get().isCapturingAudio) {
+              await get().stopPttCapture();
+            } else {
+              await get().disconnectVoiceSession();
+            }
+          } else if (cmd.action === 'toggle-ptt' && cmd.pttMode) {
+            set({
+              voiceSettings: { ...get().voiceSettings, pttMode: cmd.pttMode }
+            });
+            get()._syncDesktopVoiceState(resolvedBridge);
+          }
+        })
+      );
+    }
+    if (typeof resolvedBridge.onShortcutStatus === 'function') {
+      unsubscribers.push(
+        resolvedBridge.onShortcutStatus((status) => {
+          set({ shortcutStatus: status });
+        })
+      );
+    }
+    if (typeof resolvedBridge.onBeforeQuit === 'function') {
+      unsubscribers.push(
+        resolvedBridge.onBeforeQuit(async () => {
+          try {
+            await get().disconnectVoiceSession();
+          } finally {
+            resolvedBridge.ackQuitCleanup?.();
+          }
+        })
+      );
+    }
+
+    set({
+      isDesktopApp: true,
+      _desktopBridge: resolvedBridge,
+      _desktopUnsubscribers: unsubscribers
+    });
+
+    if (typeof resolvedBridge.getInfo === 'function') {
+      resolvedBridge.getInfo().then((info) => {
+        if (info) {
+          set({
+            desktopInfo: info,
+            shortcutStatus: info.shortcutStatus || get().shortcutStatus
+          });
+        }
+      }).catch(() => {});
+    }
+
+    get()._syncDesktopVoiceState(resolvedBridge);
+    return true;
   },
 
   sendVoiceAudioFrame: (pcmBase64) => {
@@ -608,16 +880,20 @@ export const useVoiceStore = create((set, get) => ({
       _vad: null,
       _turnDetector: null,
       isCapturingAudio: false,
+      isPttActive: false,
       isPlayingAudio: false,
       isConnected: false,
       sessionId: null,
       activeTurnId: 0,
       voiceState: VOICE_STATES.IDLE
     });
+    get()._syncDesktopVoiceState();
   },
 
   resetVoiceStore: () => {
-    const { _client, _capture, _playback, _vad, _turnDetector } = get();
+    const { _client, _capture, _playback, _vad, _turnDetector, _deviceWatchUnsubscribe } = get();
+    get().unbindDesktopBridge();
+    if (typeof _deviceWatchUnsubscribe === 'function') _deviceWatchUnsubscribe();
     if (_vad) _vad.destroy();
     if (_turnDetector) _turnDetector.reset();
     if (_capture) _capture.stop();

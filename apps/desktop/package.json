@@ -1,0 +1,21 @@
+{
+  "name": "@friday-edith/desktop",
+  "version": "2.1.0",
+  "private": true,
+  "description": "F.R.I.D.A.Y. V1 Windows Desktop Application (Electron)",
+  "author": "F.R.I.D.A.Y. Core Team",
+  "type": "module",
+  "main": "src/main/main.js",
+  "scripts": {
+    "generate:icons": "node scripts/generate-icons.mjs",
+    "dev": "cross-env FRIDAY_DESKTOP_DEV=1 electron .",
+    "start": "electron .",
+    "test": "node --test tests/*.test.js",
+    "package:win": "node scripts/generate-icons.mjs && electron-builder --win nsis --config electron-builder.yml"
+  },
+  "devDependencies": {
+    "cross-env": "^7.0.3",
+    "electron": "35.7.5",
+    "electron-builder": "^26.0.12"
+  }
+}
